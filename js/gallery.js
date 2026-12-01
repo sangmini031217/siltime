@@ -1,7 +1,7 @@
 /**
- * gallery.js — 글로벌 분재 갤러리
+ * gallery.js — 모두의 서재
  *
- * 최근 동기화된 유저들의 48x64 미니 분재를 카드 그리드로 보여주고,
+ * 최근 동기화된 사람들의 도트 표지를 카드 그리드로 보여주고,
  * 카드마다 좋아요를 받습니다.
  *
  * 좋아요 흐름 (낙관적 업데이트)
@@ -20,11 +20,11 @@ import {
   DEFAULT_GALLERY_SORT,
   GALLERY_PAGE_SIZE,
   GALLERY_SORTS,
-  MINI_CELL_SIZE,
 } from "./config.js";
 import { postLike, sortFeed } from "./api.js";
 import { LikeStore } from "./likeStore.js";
-import { drawMiniTree } from "./miniTreeRenderer.js";
+import { volumesFromShelf, volumesOf } from "./pixelLibrary.js";
+import { coverElement, drawCover } from "./coverView.js";
 import { formatCount, formatHours, formatRelativeTime } from "./statsRenderer.js";
 
 export class GalleryRenderer {
@@ -35,8 +35,8 @@ export class GalleryRenderer {
    * @param {HTMLElement} refs.countLabel 총 개수 라벨
    * @param {HTMLButtonElement} refs.moreButton "더 보기"
    * @param {HTMLElement} [refs.statusLabel] 짧은 피드백 줄
-   * @param {(seedId: string) => void} [refs.onOpenSeed] 카드의 "전적 보기"
-   * @param {(user: Object) => void} [refs.onImportTree] 카드의 "앱에서 따라 그리기"
+   * @param {(seedId: string) => void} [refs.onOpenSeed] 카드의 "서재 열기"
+   * @param {{observe:Function, disconnect:Function}} [refs.coverStore] 표지 받아 오기 (coverStore.js)
    */
   constructor(refs) {
     this.grid = refs.grid;
@@ -45,7 +45,7 @@ export class GalleryRenderer {
     this.moreButton = refs.moreButton;
     this.statusLabel = refs.statusLabel ?? null;
     this.onOpenSeed = typeof refs.onOpenSeed === "function" ? refs.onOpenSeed : null;
-    this.onImportTree = typeof refs.onImportTree === "function" ? refs.onImportTree : null;
+    this.coverStore = refs.coverStore ?? null;
 
     this.likeStore = new LikeStore();
 
@@ -97,13 +97,14 @@ export class GalleryRenderer {
     const sorted = sortFeed(this.users, this.sortId);
 
     this.countLabel.textContent = formatCount(sorted.length, "명");
+    this.coverStore?.disconnect(); // 지난 그리기의 표지들을 놓는다
     this.grid.replaceChildren();
     this.cardIndex.clear();
 
     if (sorted.length === 0) {
       const empty = document.createElement("li");
       empty.className = "gallery-empty";
-      empty.textContent = "아직 공개된 분재가 없습니다";
+      empty.textContent = "아직 공개된 서재가 없어요";
       this.grid.append(empty);
       this.moreButton.hidden = true;
       return;
@@ -111,28 +112,12 @@ export class GalleryRenderer {
 
     const visible = sorted.slice(0, this.visibleCount);
     const fragment = document.createDocumentFragment();
-    // 캔버스는 DOM 에 붙은 뒤에 그려야 하므로 (레이아웃/DPR 확정) 먼저
-    // 카드를 모아 두고, append 후에 일괄로 그립니다.
-    const pendingCanvases = [];
-
     for (const user of visible) {
-      const { card, canvas } = this.#buildCard(user);
+      const card = this.#buildCard(user);
       fragment.append(card);
       this.cardIndex.set(normalizeSeed(user.seedId), card);
-      pendingCanvases.push([canvas, user]);
     }
-
     this.grid.append(fragment);
-
-    for (const [canvas, user] of pendingCanvases) {
-      drawMiniTree(canvas, {
-        dots: user.dots,
-        cols: user.grid?.cols,
-        rows: user.grid?.rows,
-        cell: MINI_CELL_SIZE,
-        groundColor: "rgba(255, 255, 255, 0.16)",
-      });
-    }
 
     const remaining = sorted.length - visible.length;
     this.moreButton.hidden = remaining <= 0;
@@ -149,24 +134,23 @@ export class GalleryRenderer {
     card.className = "bonsai-card";
     card.dataset.seedId = seedId;
 
-    // ── 썸네일 (미니 분재)
+    // ── 썸네일: 첫 화면·서재와 같은 도트 표지 (보일 때 받아 그립니다)
+    // 권 수: 책 요약이 없는 옛 인덱스 항목은 누적 시간으로 셉니다.
+    const volumes = user.shelf
+      ? volumesFromShelf(user.shelf)
+      : volumesOf({ totalFocusSeconds: user.totalFocusSeconds, categories: user.categories });
     const thumb = document.createElement("div");
     thumb.className = "bonsai-card__art";
-    const canvas = document.createElement("canvas");
-    canvas.className = "bonsai-card__canvas";
-    canvas.setAttribute("role", "img");
-    canvas.setAttribute(
-      "aria-label",
-      `${user.nickname ?? seedId} 의 분재, 점 ${user.dotCount ?? user.dots?.length ?? 0}개`,
-    );
-    thumb.append(canvas);
+    const art = coverElement({ size: "medium", label: `${user.nickname ?? seedId}의 표지` });
+    this.coverStore?.observe(art, seedId, (info) => drawCover(art.querySelector("canvas"), info));
+    thumb.append(art);
 
     // 썸네일을 누르면 그 유저의 전적으로 이동
     const openButton = document.createElement("button");
     openButton.type = "button";
     openButton.className = "bonsai-card__open";
     openButton.dataset.action = "open";
-    openButton.setAttribute("aria-label", `${user.nickname ?? seedId} 전적 보기`);
+    openButton.setAttribute("aria-label", `${user.nickname ?? seedId} 서재 열기`);
     thumb.append(openButton);
 
     // ── 본문
@@ -186,7 +170,7 @@ export class GalleryRenderer {
     metrics.append(
       metricChip(formatHours(user.totalFocusSeconds)),
       metricChip(`Lv.${clampLevel(user.level)}`),
-      metricChip(formatCount(user.dotCount ?? user.dots?.length ?? 0, "점")),
+      metricChip(formatCount(volumes.length, "권")),
     );
 
     // 대표 카테고리 태그
@@ -233,33 +217,15 @@ export class GalleryRenderer {
     );
     footer.append(likeButton);
 
-    // 이 나무를 앱 스튜디오의 청사진으로 가져갑니다.
-    if (this.onImportTree) {
-      const importButton = document.createElement("button");
-      importButton.type = "button";
-      importButton.className = "icon-button icon-button--small";
-      importButton.dataset.action = "import";
-      importButton.title = "앱에서 따라 그리기";
-      importButton.setAttribute(
-        "aria-label",
-        `${user.nickname ?? seedId} 나무를 앱에서 따라 그리기`,
-      );
-      importButton.innerHTML =
-        '<svg viewBox="0 0 24 24" aria-hidden="true">' +
-        '<path d="M3 17.25V21h3.75L17.8 9.94l-3.75-3.75L3 17.25Zm17.7-10.2a1 1 0 0 0 0-1.41' +
-        'l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83Z" fill="currentColor"/></svg>';
-      footer.append(importButton);
-    }
-
     const openLink = document.createElement("button");
     openLink.type = "button";
     openLink.className = "text-button";
     openLink.dataset.action = "open";
-    openLink.textContent = "전적 보기";
+    openLink.textContent = "서재 열기";
     footer.append(openLink);
 
     card.append(thumb, body, footer);
-    return { card, canvas };
+    return card;
   }
 
   /* ─────────────────────────── 좋아요 ─────────────────────────── */
@@ -301,7 +267,7 @@ export class GalleryRenderer {
       user.likes = previous;
       this.likeStore.remove(id);
       this.#paintLike(id, { likes: previous, liked: false, pending: false });
-      this.#status(`좋아요 실패: ${result.error}`);
+      this.#status("좋아요를 보내지 못했어요. 잠시 뒤에 다시 해 주세요.");
     }
   }
 
@@ -383,9 +349,6 @@ export class GalleryRenderer {
         this.like(seedId);
       } else if (action.dataset.action === "open" && this.onOpenSeed) {
         this.onOpenSeed(seedId);
-      } else if (action.dataset.action === "import" && this.onImportTree) {
-        const user = this.users.find((u) => normalizeSeed(u.seedId) === normalizeSeed(seedId));
-        if (user) this.onImportTree(user);
       }
     });
 

@@ -12,6 +12,9 @@
  */
 
 import { LEADERBOARD_LIMIT } from "./config.js";
+
+/** 이보다 사람이 적으면 "상위 %" 대신 순위만 보입니다. */
+const MIN_PERCENTILE_POOL = 10;
 import {
   applyWidths,
   formatCount,
@@ -91,7 +94,7 @@ export class AnalyticsRenderer {
     body.replaceChildren();
 
     if (ranked.length === 0) {
-      body.append(emptyRow(5, "표시할 유저가 없습니다"));
+      body.append(emptyRow(5, "표시할 사람이 없어요"));
       return;
     }
 
@@ -161,9 +164,9 @@ export class AnalyticsRenderer {
 
     const stats = this.stats;
     const cells = [
-      { label: "참여 유저", value: formatCount(stats?.userCount ?? this.users.length, "명") },
+      { label: "참여한 사람", value: formatCount(stats?.userCount ?? this.users.length, "명") },
       { label: "전체 누적", value: formatHours(stats?.totalFocusSeconds) },
-      { label: "유저 평균", value: formatHours(stats?.averageFocusSeconds) },
+      { label: "한 사람 평균", value: formatHours(stats?.averageFocusSeconds) },
       { label: "일일 평균", value: formatDuration(stats?.averageDailySeconds) },
     ];
 
@@ -197,7 +200,7 @@ export class AnalyticsRenderer {
     if (share.length === 0) {
       const empty = document.createElement("li");
       empty.className = "chip chip--empty";
-      empty.textContent = "집계된 카테고리가 없습니다";
+      empty.textContent = "모은 카테고리가 없어요";
       host.append(empty);
       return;
     }
@@ -252,7 +255,7 @@ export class AnalyticsRenderer {
         caption.className = `share-row__diff ${diff >= 0 ? "is-above" : "is-below"}`;
         const sign = diff >= 0 ? "+" : "−";
         caption.textContent =
-          `내 비중 ${formatPercent(myPercent)} (전체 대비 ${sign}${formatPercent(Math.abs(diff))})`;
+          `이 서재 ${formatPercent(myPercent)} (전체 대비 ${sign}${formatPercent(Math.abs(diff))})`;
         row.append(caption);
       }
 
@@ -285,7 +288,7 @@ export class AnalyticsRenderer {
     if (seconds < 0 || population === 0) {
       percentileCard?.classList.add("is-idle");
       percentileValue.textContent = "—";
-      percentileRank.textContent = "조회하면 전체 순위를 비교합니다";
+      percentileRank.textContent = "서재를 열면 전체 순위와 비교해요";
       percentileFill.style.width = "0%";
       if (percentileMarker) percentileMarker.style.left = "0%";
       return;
@@ -309,10 +312,12 @@ export class AnalyticsRenderer {
     // OP.GG 도 양 끝값을 그대로 노출하지 않습니다.
     const topPercent = Math.min(99.9, Math.max(0.1, 100 - percentile));
 
-    percentileValue.textContent = `상위 ${formatPercent(topPercent)}`;
+    // 사람이 적으면 "상위 %"는 뜻이 없어(2명 중 1위 = 상위 50%) 순위만 보입니다. 퍼센트는 정수로.
+    const few = pool.length < MIN_PERCENTILE_POOL;
+    percentileValue.textContent = few ? formatCount(rank, "위") : `상위 ${Math.max(1, Math.round(topPercent))}%`;
     percentileRank.textContent =
       `${formatCount(pool.length, "명")} 중 ${formatCount(rank, "위")}` +
-      ` · 나보다 적게 집중한 유저 ${formatPercent(percentile)}`;
+      (few ? "" : ` · 이 서재보다 적게 집중한 사람 ${Math.round(percentile)}%`);
 
     // 게이지는 "이긴 비율" 입니다. 상위일수록 길어지므로 문구와 방향이 같고,
     // 아래 하위/중간/상위 스케일과도 읽는 방향이 일치합니다.
@@ -347,7 +352,7 @@ export class AnalyticsRenderer {
     if (globalDaily <= 0 && mineDaily <= 0) {
       const empty = document.createElement("p");
       empty.className = "card__desc";
-      empty.textContent = "비교할 데이터가 아직 없습니다";
+      empty.textContent = "비교할 기록이 아직 없어요";
       host.append(empty);
       if (this.el.comparisonCaption) this.el.comparisonCaption.textContent = "";
       return;
@@ -355,7 +360,7 @@ export class AnalyticsRenderer {
 
     const bars = [
       { label: "전체 평균", seconds: globalDaily, variant: "global" },
-      { label: "조회 유저", seconds: mineDaily, variant: "mine" },
+      { label: "이 서재", seconds: mineDaily, variant: "mine" },
     ];
     const max = Math.max(...bars.map((b) => b.seconds), 1);
 
@@ -368,7 +373,7 @@ export class AnalyticsRenderer {
     svg.setAttribute("role", "img");
     svg.setAttribute(
       "aria-label",
-      `전체 평균 일일 ${formatDuration(globalDaily)}, 조회 유저 일일 ${formatDuration(mineDaily)}`,
+      `전체 평균 하루 ${formatDuration(globalDaily)}, 이 서재 하루 ${formatDuration(mineDaily)}`,
     );
 
     const barHeight = 16;
@@ -420,16 +425,16 @@ export class AnalyticsRenderer {
     if (this.el.comparisonCaption) {
       if (mineDaily <= 0) {
         this.el.comparisonCaption.textContent =
-          "조회 유저의 활동일 정보가 없어 일일 평균을 계산하지 못했습니다";
+          "이 서재는 기록한 날 정보가 없어 하루 평균을 내지 못했어요";
       } else if (globalDaily <= 0) {
-        this.el.comparisonCaption.textContent = "전체 평균이 아직 집계되지 않았습니다";
+        this.el.comparisonCaption.textContent = "전체 평균을 아직 모으지 못했어요";
       } else {
         const ratio = mineDaily / globalDaily;
         const diffPercent = (ratio - 1) * 100;
         const direction = diffPercent >= 0 ? "많이" : "적게";
         this.el.comparisonCaption.textContent =
-          `전체 평균보다 ${formatPercent(Math.abs(diffPercent))} ${direction} 집중했어요` +
-          ` (${ratio.toFixed(2)}배)`;
+          `전체 평균보다 ${Math.round(Math.abs(diffPercent))}% ${direction} 집중했어요` +
+          ` (${ratio.toFixed(1)}배)`;
       }
     }
   }

@@ -12,24 +12,6 @@
   flex: none;
 }
 
-.brand__mark {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: var(--r-circle);
-  background-color: var(--green);
-  flex: none;
-}
-
-.brand__mark::after {
-  content: "";
-  width: 10px;
-  height: 10px;
-  border-radius: var(--r-2);
-  background-color: var(--green-ink);
-}
-
 .brand__name {
   font-family: var(--font-title);
   font-size: var(--fs-18);
@@ -676,7 +658,7 @@
 }
 
 .dot-sep::before {
-  content: "•";
+  content: "·";
   margin-right: var(--sp-6);
 }
 

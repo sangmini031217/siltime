@@ -13,7 +13,7 @@
  *      "샘플 데이터" 배지를 정직하게 띄울 수 있습니다.
  */
 
-import { API_ENDPOINTS, REQUEST_TIMEOUT_MS } from "./config.js";
+import { API_BASE_URL, API_ENDPOINTS, REQUEST_TIMEOUT_MS } from "./config.js";
 import {
   getMockCommunityFeed,
   getMockCommunityStats,
@@ -158,6 +158,91 @@ export async function postLike(seedId) {
     };
   } catch (error) {
     return { ok: false, likes: null, error: describe(error) };
+  }
+}
+
+/* ─────────────────────────── 책 · 연결 ─────────────────────────── */
+
+/**
+ * 책·연결 호출. 상태 코드를 그대로 돌려줍니다(409 충돌 같은 응답 본문이 필요해서).
+ * 열쇠 원문은 헤더로만 보내고 어디에도 남기지 않습니다.
+ *
+ * @returns {Promise<{ok:boolean, status:number, data:any}>} 네트워크 실패면 status 0
+ */
+async function bookCall(path, { method = "GET", body, headers = {}, keepalive = false } = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const response = await fetch(`${API_BASE_URL}${path}`, {
+      method,
+      mode: "cors",
+      cache: "no-store",
+      headers: { Accept: "application/json", ...(body ? { "Content-Type": "application/json" } : {}), ...headers },
+      body: body ? JSON.stringify(body) : undefined,
+      keepalive, // 탭을 닫는 중의 저장도 끝까지 가게
+      signal: controller.signal,
+    });
+    return { ok: response.ok, status: response.status, data: await response.json().catch(() => null) };
+  } catch {
+    return { ok: false, status: 0, data: null };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const bookPath = (seedId, volume) => `/api/book/${encodeURIComponent(seedId)}/${volume}`;
+const keyHeader = (link) => ({ "X-Web-Key": link.webKey });
+
+/** `POST /api/link/redeem` — 6자리 코드를 열쇠로 바꿉니다. 성공 data: `{ seedId, webKey }` */
+export const redeemLinkCode = (code) => bookCall("/api/link/redeem", { method: "POST", body: { code } });
+
+/** `POST /api/link/pair` — QR 연결 요청을 엽니다. data: `{ id, poll, expiresIn }` */
+export const openLinkPair = () => bookCall("/api/link/pair", { method: "POST", body: {} });
+
+/** `POST /api/link/pair/:id/claim` — 앱이 허락했는지 묻습니다. data: `{ status: "waiting" }` 또는 `{ status: "linked", seedId, webKey }` */
+export const claimLinkPair = (id, poll) => bookCall(`/api/link/pair/${id}/claim`, { method: "POST", body: { poll } });
+
+/** `GET /api/book/:seed/:n` — 연결돼 있으면 열쇠를 함께 보내 내 글이 가려지지 않게 합니다. */
+export const fetchBook = (seedId, volume, link) =>
+  bookCall(bookPath(seedId, volume), {
+    headers: link ? { "X-Viewer-Seed": link.seedId, ...keyHeader(link) } : {},
+  });
+
+/** `PUT .../:day` — 그날 본문 저장. 409 면 data.page 가 서버 쪽 면. */
+export const saveBookPage = (seedId, volume, day, body, baseRev, link) =>
+  bookCall(`${bookPath(seedId, volume)}/${day}`, { method: "PUT", body: { body, baseRev }, headers: keyHeader(link), keepalive: true });
+
+/** `POST .../:day/addenda` */
+export const addAddendum = (seedId, volume, day, text, today, link) =>
+  bookCall(`${bookPath(seedId, volume)}/${day}/addenda`, { method: "POST", body: { day: today, text }, headers: keyHeader(link), keepalive: true });
+
+/** `PUT .../visibility` */
+export const setBookVisibility = (seedId, volume, visibility, link) =>
+  bookCall(`${bookPath(seedId, volume)}/visibility`, { method: "PUT", body: { visibility }, headers: keyHeader(link) });
+
+const webSessionsPath = (link) => `/api/web-sessions/${encodeURIComponent(link.seedId)}`;
+
+/** 웹에서 끝낸 집중 기록을 앱 편지함에 넣습니다. 201 저장, 200 중복, 400 잘못됨, 403/409/413 거절. */
+export const postWebSession = (link, session) =>
+  bookCall(webSessionsPath(link), { method: "POST", body: session, headers: keyHeader(link), keepalive: true });
+
+export const fetchWebSessions = (link) => bookCall(webSessionsPath(link), { headers: keyHeader(link) });
+
+/** 웹에서 칠한 표지 칸을 앱 편지함에 넣습니다(`{ id, cells }`). 서버가 저장된 표지에 바로 칠하고, 앱이 다음 동기화 때 규칙대로 굳힙니다. */
+export const postWebInk = (link, ink) =>
+  bookCall(`/api/web-ink/${encodeURIComponent(link.seedId)}`, { method: "POST", body: ink, headers: keyHeader(link) });
+
+/** 앱이 지금 집중 중인지 확인합니다. 응답은 `{ statuses: { SEED: {state}|null } }`. */
+export const fetchFocusStatuses = (seedId) => bookCall(`/api/focus?seeds=${encodeURIComponent(seedId)}`);
+
+/** `DELETE /api/link/:seed/keys/:id` — id 는 열쇠 sha256 의 앞 12 hex. 결과와 상관없이 호출 쪽이 로컬 연결을 지웁니다. */
+export async function revokeOwnKey(link) {
+  try {
+    const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(link.webKey));
+    const id = [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 12);
+    return await bookCall(`/api/link/${encodeURIComponent(link.seedId)}/keys/${id}`, { method: "DELETE", headers: keyHeader(link) });
+  } catch {
+    return { ok: false, status: 0, data: null };
   }
 }
 

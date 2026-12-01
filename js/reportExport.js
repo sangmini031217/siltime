@@ -12,9 +12,9 @@
  * 사용자 입력(닉네임, 카테고리 이름)은 전부 textContent 로만 넣습니다.
  */
 
-import { DOT_TYPE, DOT_TYPE_LABEL, MILESTONE_STAGES } from "./config.js";
+import { MILESTONE_STAGES } from "./config.js";
 import { buildFieldRows, calculateFieldMastery } from "./fieldMastery.js";
-import { drawMiniTree } from "./miniTreeRenderer.js";
+import { shelfUnit } from "./shelfView.js";
 import {
   aggregateTree,
   calculateMasteryPercent,
@@ -113,23 +113,20 @@ export function buildReportSheet(tree, now = new Date()) {
     statCell("최장 연속", formatCount(summary.longestStreakDays, "일")),
   );
 
-  /* 나무 + 전체 진행도 */
+  /* 책장 + 전체 진행도 */
   const main = el("div", "rs-main");
 
   const figure = el("figure", "rs-tree");
-  const canvas = document.createElement("canvas");
-  canvas.className = "rs-tree__canvas";
-  canvas.setAttribute("role", "img");
-  canvas.setAttribute("aria-label", `${summary.dotCount}개의 점으로 자란 나무`);
-  drawMiniTree(canvas, {
-    dots: tree.dots,
-    cols: tree.grid?.cols,
-    rows: tree.grid?.rows,
-    cell: 5,
-    background: "#F2F0EB",
-    groundColor: "#CFC9BF",
-  });
-  figure.append(canvas, el("figcaption", "rs-tree__caption", `${formatCount(summary.dotCount, "개")}의 점 · 높이 ${formatCount(summary.treeHeight, "칸")}`));
+  const shelf = shelfUnit(
+    summary.volumes.map((v) => ({ hex: v.hex, progress: v.progress })),
+    { leanLast: Boolean(summary.currentVolume && summary.currentVolume.progress < 1) },
+  );
+  shelf.classList.add("rs-tree__shelf");
+  shelf.setAttribute("role", "img");
+  shelf.setAttribute("aria-label", `책 ${summary.volumeCount}권이 꽂힌 책장`);
+  const current = summary.currentVolume;
+  figure.append(shelf, el("figcaption", "rs-tree__caption",
+    `${formatCount(summary.volumeCount, "권")}${current && current.progress < 1 ? ` · 지금 쓰는 권 ${Math.floor(current.progress * 100)}%` : ""}`));
 
   const overall = el("div", "rs-overall");
   overall.append(el("h2", "rs-section__title", "전체 10,000시간"));
@@ -161,7 +158,7 @@ export function buildReportSheet(tree, now = new Date()) {
   /* 분야별 10,000시간 */
   const fieldRows = buildFieldRows(tree.categories);
   const fields = section("분야별 10,000시간", "rs-fields");
-  fields.append(el("p", "rs-note", "나무는 모든 분야를 합친 시간이에요. 분야마다 따로 10,000시간을 향해 쌓여요."));
+  fields.append(el("p", "rs-note", "표지는 모든 분야를 합친 시간으로 칠해요. 분야마다 따로 10,000시간을 향해 쌓여요."));
   if (fieldRows.length === 0) {
     fields.append(el("p", "rs-empty", "기록된 분야가 없습니다"));
   } else {
@@ -204,7 +201,7 @@ export function buildReportSheet(tree, now = new Date()) {
     const table = el("table", "rs-table");
     const thead = el("thead");
     const headRow = el("tr");
-    ["카테고리", "점", "총 시간", "평균", "비중"].forEach((label, i) => {
+    ["카테고리", "세션", "총 시간", "평균", "비중"].forEach((label, i) => {
       const th = el("th", i === 0 ? null : "is-num", label);
       th.scope = "col";
       headRow.append(th);
@@ -219,9 +216,9 @@ export function buildReportSheet(tree, now = new Date()) {
       nameCell.append(dot, el("span", null, category.name));
       tr.append(
         nameCell,
-        el("td", "is-num", formatCount(category.dotCount, "개")),
+        el("td", "is-num", category.sessionCount > 0 ? formatCount(category.sessionCount, "회") : "—"),
         el("td", "is-num", formatDuration(category.focusSeconds)),
-        el("td", "is-num", category.dotCount > 0 ? formatDuration(category.avgDotFocusSeconds) : "—"),
+        el("td", "is-num", category.sessionCount > 0 ? formatDuration(category.avgSessionSeconds) : "—"),
         el("td", "is-num", formatPercent(category.share)),
       );
       tbody.append(tr);
@@ -235,32 +232,27 @@ export function buildReportSheet(tree, now = new Date()) {
 
   /* 최근 기록 */
   const recent = section("최근 기록", "rs-recent");
-  const names = new Map((tree.categories ?? []).map((c) => [String(c.id), String(c.name)]));
-  const records = (tree.dots ?? [])
-    .filter((dot) => typeof dot.createdAt === "string" && !Number.isNaN(Date.parse(dot.createdAt)))
-    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
-    .slice(0, MAX_RECENT_ROWS);
+  const records = summary.sessions.slice(-MAX_RECENT_ROWS).reverse();
   if (records.length === 0) {
-    recent.append(el("p", "rs-empty", "날짜가 기록된 항목이 없습니다"));
+    recent.append(el("p", "rs-empty", "날짜별 기록이 없습니다"));
   } else {
     const table = el("table", "rs-table");
     const thead = el("thead");
     const headRow = el("tr");
-    ["날짜", "종류", "카테고리", "집중"].forEach((label, i) => {
-      const th = el("th", i === 3 ? "is-num" : null, label);
+    ["날짜", "분야", "집중", "얼룩"].forEach((label, i) => {
+      const th = el("th", i >= 2 ? "is-num" : null, label);
       th.scope = "col";
       headRow.append(th);
     });
     thead.append(headRow);
     const tbody = el("tbody");
-    records.forEach((dot) => {
-      const isWeed = dot.type === DOT_TYPE.WEED;
+    records.forEach((s) => {
       const tr = el("tr");
       tr.append(
-        el("td", null, formatDate(dot.createdAt)),
-        el("td", null, DOT_TYPE_LABEL[dot.type] ?? "점"),
-        el("td", null, dot.categoryId ? names.get(String(dot.categoryId)) ?? "미분류" : "—"),
-        el("td", "is-num", isWeed ? `×${formatCount(dot.count)}` : formatDuration(dot.focusSeconds)),
+        el("td", null, formatDate(new Date(s[0] * 1000).toISOString())),
+        el("td", null, tree.categories?.[s[4]]?.name ?? "미분류"),
+        el("td", "is-num", formatDuration(s[2])),
+        el("td", "is-num", s[5] > 0 ? formatCount(s[5], "개") : "—"),
       );
       tbody.append(tr);
     });

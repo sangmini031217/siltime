@@ -1,0 +1,408 @@
+/* studio.css — 웹 쓰기 화면. 색은 변수만 씁니다(pixel.css 가 앱 warm-dark 값으로 덮어씀). */
+
+/* 쓰기 화면은 페이지 본문: 위 막대(.site-header) 아래를 다 채우고, 안쪽 목록·편집기만 스크롤합니다. */
+body.is-studio {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+}
+
+.studio {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--text-base);
+  font-family: var(--font-ui);
+}
+.studio[hidden] { display: none; }
+
+/* ── 위 막대 ── */
+.studio__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 10px 16px;
+  background: var(--surface);
+  box-shadow: inset 0 -2px 0 var(--border);
+  white-space: nowrap;
+  font-size: 1.4rem;
+}
+
+.studio__drawer-btn { display: none; }
+
+/* ── 타이머 칩: 위 막대(.site-header) 안, 쓰기 화면·내 서재에서만. 상태는 .studio[data-state] 가 정합니다. ── */
+.timer-chip { display: none; }
+body:is(.is-studio, .is-home) .timer-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  min-width: 0;
+  white-space: nowrap;
+  font-size: 1.4rem;
+}
+
+.studio__dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  background: var(--text-secondary);
+}
+body:has(.studio[data-state="running"]) .studio__dot { background: var(--live); }
+body:has(.studio[data-state="paused"]) .studio__dot { background: var(--lamp); }
+
+.studio__clock {
+  flex: none;
+  font-size: 1.8rem;
+  font-variant-numeric: tabular-nums;
+}
+/* 일시정지 중에는 시계를 흐리게(점 색만으로 구분하지 않게) */
+body:has(.studio[data-state="paused"]) .studio__clock { opacity: 0.55; }
+
+/* 쓰기 막대: 날짜·장 · 저장 상태 · 일시정지/끝내기 */
+.studio__when {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-secondary);
+}
+.studio__save { flex: none; color: var(--text-secondary); }
+
+.studio__today {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-secondary);
+}
+
+.studio__actions {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+  flex: none;
+}
+
+.studio__sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  padding: 8px 16px;
+  font-size: 1.3rem;
+  color: var(--text-secondary);
+  box-shadow: inset 0 -2px 0 var(--border-light);
+}
+/* 보여 줄 안내가 없으면 줄째 숨깁니다 */
+.studio__sub:not(:has(> :not([hidden]):not(:empty))) { display: none; }
+.studio__outbox { color: var(--text-base); }
+.studio__msg { color: var(--lamp-text); }
+
+/* ── 본문: 왼쪽 장·면 목록 + 가운데 편집기 ── */
+.studio__body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+}
+
+.studio__side {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 12px;
+  background: var(--surface);
+  box-shadow: inset -2px 0 0 var(--border-light);
+}
+
+.studio__side-title {
+  margin: 0 0 6px;
+  padding: 0 8px;
+  font-size: 1.2rem;
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+.studio__side-title + .studio__list { margin-bottom: 20px; }
+
+.studio__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.studio__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  background: none;
+  color: var(--text-base);
+  font: inherit;
+  font-size: 1.4rem;
+  text-align: left;
+  cursor: pointer;
+}
+.studio__item:hover { background: var(--surface-hover); }
+.studio__item[aria-current] { background: var(--pill); color: var(--text-bright); box-shadow: inset 4px 0 0 var(--lamp); }
+.studio__item:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--lamp); }
+/* 타이머가 도는 장 */
+.studio__item.is-live::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  margin-left: auto;
+  background: var(--live);
+}
+
+.studio__doc {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 24px max(16px, calc((100% - 760px) / 2)) 24px;
+}
+
+
+/* ── 편집기: 입력칸(글자 투명)과 뒤 미러가 정확히 겹칩니다. 두 칸은 .studio__ink 하나로 같은 글자 규칙. ── */
+.studio__editor {
+  display: grid;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 2px var(--border);
+}
+.studio__editor:focus-within { box-shadow: inset 0 0 0 2px var(--lamp); }
+.studio__editor[hidden],
+.studio__past[hidden] { display: none; }
+
+.studio__ink {
+  margin: 0;
+  padding: 14px 16px;
+  border: 0;
+  font-family: var(--font-ui);
+  font-size: 1.6rem;
+  font-weight: 400;
+  line-height: 28px;
+  letter-spacing: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: normal;
+  tab-size: 4;
+  text-align: left;
+}
+
+.studio__mirror,
+.studio__area {
+  grid-area: 1 / 1;
+  min-height: 60vh;
+}
+
+.studio__mirror { color: var(--text-base); }
+
+.studio__area {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: hidden; /* 높이는 미러가 정하고, 넘치면 바깥 .studio__doc 이 스크롤 */
+  resize: none;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--text-bright);
+}
+.studio__area::selection { background: rgba(204, 120, 92, 0.4); color: transparent; }
+.studio__area::placeholder { color: var(--text-secondary); opacity: 1; }
+.studio__area:focus { outline: none; }
+.studio__area:disabled { cursor: progress; }
+.studio__editor:has(.studio__area:disabled) .studio__mirror { opacity: 0.5; }
+
+/* 서식: 글자 폭을 바꾸지 않는 것만(굵게는 text-shadow 로 흉내 — font-weight 는 폭이 바뀌어 커서가 어긋남) */
+.ink-mark { color: var(--text-secondary); text-shadow: none; }
+.ink-h1 { color: var(--lamp-text); text-shadow: 1px 0 0 currentColor; }
+.ink-h2 { color: var(--ink-h2); text-shadow: 1px 0 0 currentColor; }
+.ink-done { color: var(--text-secondary); text-decoration: line-through; }
+
+/* ── 지난 면: 읽기 + 덧붙이기 ── */
+.studio__read {
+  min-height: 0;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 2px var(--border-light);
+}
+
+.studio__dim { color: var(--text-secondary); font-size: 1.4rem; }
+
+.studio__addenda {
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 1.4rem;
+  line-height: 28px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.studio__addenda li { padding-top: 6px; border-top: 1px dashed var(--border); }
+.studio__addenda span { display: block; font-size: 1.2rem; color: var(--text-secondary); }
+
+.studio__add {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+.studio__add-area {
+  width: 100%;
+  min-height: 84px;
+  padding: 8px 10px;
+  border: 0;
+  resize: vertical;
+  background: var(--surface);
+  color: var(--text-base);
+  font: inherit;
+  font-size: 1.4rem;
+  line-height: 28px;
+  box-shadow: inset 0 0 0 2px var(--border);
+}
+.studio__add-area:focus { outline: none; box-shadow: inset 0 0 0 2px var(--lamp); }
+
+.studio__note {
+  padding-top: 12px;
+  font-size: 1.2rem;
+  color: var(--text-secondary);
+}
+
+/* ── 체험: 편집기 옆(좁으면 위)에 연결 안내 ── */
+.studio.is-trial .studio__body { grid-template-columns: 220px minmax(0, 1fr) 240px; }
+.studio__trial[hidden] { display: none; }
+.studio__trial {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 24px 16px;
+  background: var(--surface);
+  box-shadow: inset 2px 0 0 var(--border-light);
+}
+.studio__trial-text { margin: 0 0 4px; font-size: 1.4rem; color: var(--text-base); word-break: keep-all; }
+
+/* ── 좁은 화면: 목록은 "장 · 면" 서랍, 편집기가 화면 전체 ── */
+@media (max-width: 767px) {
+  .studio__body { grid-template-columns: minmax(0, 1fr); }
+  .studio__drawer-btn { display: inline-flex; }
+  .studio__side {
+    display: none;
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 2;
+    width: min(280px, 85vw);
+    box-shadow: inset -2px 0 0 var(--border), 8px 0 0 var(--drawer-shadow);
+  }
+  body:has(.studio.is-drawer) .studio__side { display: block; } /* 내 서재에서는 목록이 .studio 밖(왼쪽 칸)에 있습니다 */
+  .studio__doc { padding: 16px; }
+  .studio.is-trial .studio__body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .studio__trial {
+    order: -1;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    padding: 10px 16px;
+    box-shadow: inset 0 -2px 0 var(--border-light);
+  }
+  .studio__trial-text { flex: 1 1 100%; margin: 0; }
+}
+
+/* ── 폰: 위 막대 한 줄(화면 이동 + 타이머 칩), 안내는 조용한 한 줄씩, 편집기가 남은 높이를 다 씁니다 ── */
+@media (max-width: 520px) {
+  body:is(.is-studio, .is-home) .site-header__inner { flex-wrap: nowrap; min-height: 0; gap: 8px; padding-block: 4px; }
+  body:is(.is-studio, .is-home) .brand,
+  body:is(.is-studio, .is-home) .site-header__search,
+  body:is(.is-studio, .is-home) .site-header__actions { display: none; }
+  body:is(.is-studio, .is-home) .topnav { flex: 0 1 auto; min-width: 0; justify-content: flex-start; gap: 0; }
+  body:is(.is-studio, .is-home) .timer-chip { margin-left: auto; gap: 6px; font-size: 1.2rem; }
+  .studio__clock { font-size: 1.4rem; }
+  .studio__today-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } /* 눈으로만 숨김(.sr-only 와 같음) */
+
+  /* 날짜·저장은 한 줄에서 줄어들고, 일시정지/끝내기는 칸이 모자라면 다음 줄로 */
+  .studio__bar { gap: 6px 8px; padding: 6px 12px; font-size: 1.2rem; }
+  .studio__when { flex: 1 1 0; }
+  .studio__bar .btn { min-height: 0; padding: 4px 8px; }
+  .studio__save { flex: 0 2 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .studio__actions { gap: 4px; }
+  .studio__sub { padding: 4px 12px; font-size: 1.2rem; }
+
+  .studio__trial { flex-wrap: nowrap; gap: 8px; padding: 6px 12px; font-size: 1.2rem; }
+  .studio__trial-text { flex: 0 1 auto; min-width: 0; font-size: 1.2rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .studio__trial #trial-sample { display: none; } /* 샘플 서재는 모두의 서재에 있습니다 */
+  .studio__trial .btn { flex: none; min-height: 0; padding: 0; border: 0; background: none; box-shadow: none; color: var(--lamp-text); text-decoration: underline; font-size: 1.2rem; }
+
+  .studio__doc { display: flex; flex-direction: column; padding: 8px 12px; }
+  .studio__note { display: none; } /* 서식 안내 한 줄(~30px)은 편집기 높이에 양보합니다 */
+  .studio__editor { flex: 1 0 auto; }
+  .studio__mirror, .studio__area { min-height: 0; }
+}
+
+/* ── 내 서재: 서재(.report) 맨 위에 편집기, 장·면 목록은 왼쪽 칸(작은 표지·누적 시간 아래). app.js placeStudio 가 옮겨 답니다. ── */
+body:not(.is-home) .report > .studio,
+body:not(.is-home) .report__aside > .studio__side { display: none; }
+body.is-home:not(.has-tree) .report__main { display: none; } /* 내 서재를 받는 동안은 편집기 자리만 */
+body.is-home .studio { box-shadow: inset 0 0 0 2px var(--border-light); }
+body.is-home .studio__body { grid-template-columns: minmax(0, 1fr); }
+body.is-home .studio__doc { overflow: visible; padding: 16px; }
+body.is-home .studio__mirror,
+body.is-home .studio__area { min-height: 45vh; }
+body.is-home .shelf-host .cover-book__canvas { width: 96px; } /* 작은 표지: 장·면 목록이 첫 화면에 들어오게 */
+body.is-home .report__aside > .studio__side {
+  max-height: 50vh;
+  padding: 12px;
+  box-shadow: inset 0 0 0 2px var(--border-light);
+}
+
+@media (min-width: 1024px) {
+  body.is-home.has-tree .report { grid-template-rows: auto 1fr; }
+  body.is-home.has-tree .report > .studio { grid-column: 2; grid-row: 1; }
+  body.is-home.has-tree .report__aside { grid-column: 1; grid-row: 1 / span 2; }
+  body.is-home.has-tree .report__main { grid-column: 2; grid-row: 2; }
+}
+
+@media (max-width: 767px) {
+  /* 편집기 → 표지·탭 → 서재 주인 줄(내보내기·링크 복사) 순서: 주인 줄은 app.js placeStrip 이 DOM 에서 서재 뒤로 옮깁니다 */
+  body.is-home .report { padding-top: 8px; }
+  body.is-home .report__aside > .studio__side { position: fixed; inset: 0 auto 0 0; z-index: 40; max-height: none; }
+}
+@supports (grid-template-rows: subgrid) {
+  @media (max-width: 767px) {
+    body.is-home .report > .studio { grid-column: 1; grid-row: 1; }
+    body.is-home .report__aside { grid-row: 2 / span 6; }
+    body.is-home .report__main { grid-row: 3; }
+  }
+}
+@media (max-width: 520px) {
+  body.is-home .studio__doc { padding: 8px 12px; }
+  body.is-home .studio__mirror,
+  body.is-home .studio__area { min-height: 58vh; }
+}
+
+/* ── 넓은 화면(≥1024)의 내 서재·체험: 위 막대 한 줄, 서재 주인 줄은 얇은 한 줄 → 편집기와 장·면 목록이 첫 화면에 ── */
+@media (min-width: 1024px) {
+  body:is(.is-home, .is-studio) .site-header__inner { flex-wrap: nowrap; gap: var(--sp-16); }
+  body:is(.is-home, .is-studio) .site-header__search { flex: 1 1 200px; min-width: 140px; max-width: 260px; }
+  body:is(.is-home, .is-studio) .site-header__actions { flex: none; gap: var(--sp-8); }
+
+  body.is-home .profile-strip__inner { gap: var(--sp-12); padding-block: var(--sp-8); }
+  body.is-home .profile-strip .eyebrow,
+  body.is-home .profile-strip__stats { display: none; } /* 지표는 왼쪽 칸 카드(누적 시간·서재 요약)에 있습니다 */
+  body.is-home .profile-strip__id { flex-direction: row; align-items: baseline; gap: var(--sp-8); }
+  body.is-home .profile-strip__name { font-size: var(--fs-16); }
+  body.is-home .profile-strip__note { padding-bottom: var(--sp-8); }
+  body.is-home .report { padding-top: var(--sp-8); }
+  body.is-home .studio__doc { padding-top: var(--sp-8); }
+  body.is-home #cover-info { display: none; } /* 칠한 칸은 카드 머리에 있습니다 */
+  body.is-home .shelf-host { margin-block: 0 var(--sp-8); }
+}
+@media (min-width: 1024px) and (max-width: 1279px) {
+  /* 1024~1279: 로고 글자·"오늘" 글자·샘플 스위치를 빼서 한 줄에 */
+  body:is(.is-home, .is-studio) .brand__name,
+  body:is(.is-home, .is-studio) .toggle-row { display: none; }
+  body:is(.is-home, .is-studio) .studio__today-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } /* 눈으로만 숨김 */
+}

@@ -1,0 +1,166 @@
+/* 첫 화면 서고: 모두의 표지 + 이번 주 베스트 평대(나무 매대 위에 누운 책). cover.css 뒤에 읽습니다. */
+:root {
+  --hall-wood: #7a5233;
+  --hall-wood-light: #8a5f3d;
+  --hall-wood-edge: #4e3220;
+  --hall-wood-ink: #e5c199; /* 판 위 글자(팔레트 9) */
+  --hall-gold: #e8b84b; /* 팔레트 1 */
+  --hall-silver: #c9c3b8;
+  --hall-bronze: #c87f54; /* 팔레트 8 */
+  --hall-book-shadow: rgba(20, 10, 4, 0.45);
+  --hall-table-shadow: rgba(0, 0, 0, 0.4);
+}
+
+.hall__body {
+  display: grid;
+  gap: var(--sp-32);
+}
+
+/* ── 모두의 표지 ── */
+.hall-mural {
+  display: grid;
+  justify-items: center;
+  gap: var(--sp-8);
+  text-align: center;
+}
+.hall-mural .hall__sub { margin: 0 0 var(--sp-8); }
+.hall-mural__canvas { touch-action: manipulation; }
+
+/* ── 평대 ── */
+.hall-best {
+  display: grid;
+  gap: var(--sp-12);
+}
+.hall-best > .hall__title,
+.hall-best > .hall__sub { margin: 0; text-align: center; }
+
+.hall-table {
+  display: grid;
+  gap: var(--sp-20);
+  padding: var(--sp-20) var(--sp-16) var(--sp-16);
+  border-radius: 4px;
+  background:
+    repeating-linear-gradient(to bottom, transparent 0 22px, rgba(0, 0, 0, 0.06) 22px 24px),
+    linear-gradient(to bottom, var(--hall-wood-light), var(--hall-wood));
+  box-shadow: 0 10px 0 var(--hall-wood-edge), 0 18px 24px var(--hall-table-shadow);
+  margin-bottom: 10px; /* 아래 두께 */
+}
+.hall-table__top,
+.hall-table__rest {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: flex-end;
+  gap: var(--sp-16);
+}
+.hall-table__rest { align-items: flex-start; gap: var(--sp-12) var(--sp-10); }
+
+.hall-book {
+  display: grid;
+  justify-items: center;
+  gap: var(--sp-6);
+  width: var(--book-w);
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+  --book-w: 116px;
+}
+.hall-book--large { --book-w: 128px; }
+.hall-book--rank1 { --book-w: 168px; }
+.hall-book:focus-visible { outline: 2px solid var(--lamp); outline-offset: 4px; }
+
+.hall-book__cover {
+  position: relative;
+  display: block;
+  width: 100%;
+  justify-self: center;
+  transition: transform 120ms steps(2);
+}
+.hall-book:hover .hall-book__cover { transform: translateY(-3px); }
+.hall-book--small .hall-book__cover { width: 90px; } /* 책 여백 10px + 캔버스 80px */
+.hall-book__cover .cover-book {
+  display: block;
+  width: 100%;
+  box-shadow: inset -2px -2px 0 var(--cover-edge), 4px 5px 0 var(--hall-book-shadow);
+}
+.hall-book__cover .cover-book__canvas { width: 100%; }
+
+.hall-book__badge {
+  position: absolute;
+  top: -10px;
+  left: -10px;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--badge);
+  box-shadow: inset 0 -3px 0 rgba(0, 0, 0, 0.22), 0 2px 0 var(--hall-book-shadow);
+  color: var(--lamp-ink);
+  font-weight: 700;
+  font-size: 1.5rem;
+}
+.hall-book--rank1 .hall-book__badge { --badge: var(--hall-gold); width: 36px; height: 36px; font-size: 1.8rem; }
+.hall-book--rank2 .hall-book__badge { --badge: var(--hall-silver); }
+.hall-book--rank3 .hall-book__badge { --badge: var(--hall-bronze); }
+
+/* 띠지: 1위 표지 아래쪽을 두른 띠 */
+.hall-book__band {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 10%;
+  padding: var(--sp-6) 0;
+  background: var(--lamp);
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.18), inset 0 -2px 0 rgba(0, 0, 0, 0.2);
+  color: var(--lamp-ink);
+  font-size: 1.3rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+}
+
+.hall-book__caption {
+  display: grid;
+  gap: 2px;
+  max-width: 100%;
+  line-height: 1.3;
+}
+.hall-book__name {
+  overflow: hidden;
+  color: var(--cream);
+  font-size: 1.2rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hall-book--large .hall-book__name { font-size: 1.4rem; font-weight: 700; }
+.hall-book__time { color: var(--hall-wood-ink); font-size: 1.1rem; word-break: keep-all; }
+.hall-book--large .hall-book__time { font-size: 1.2rem; }
+
+.hall-best__more { justify-self: center; }
+
+.hall-more {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(116px, 1fr));
+  justify-items: center;
+  gap: var(--sp-16) var(--sp-10);
+}
+.hall-more .hall-book__time { color: var(--text-secondary); }
+
+@media (max-width: 480px) {
+  .hall-table { padding: var(--sp-16) var(--sp-10) var(--sp-12); }
+  .hall-table__top { flex-wrap: nowrap; gap: var(--sp-8); }
+  .hall-book--large { --book-w: 92px; }
+  .hall-book--rank1 { --book-w: 120px; }
+  .hall-table__rest {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    justify-items: center;
+  }
+  .hall-table__rest .hall-book,
+  .hall-more .hall-book { --book-w: 100%; }
+  .hall-more { grid-template-columns: repeat(3, 1fr); }
+  .hall-book--large .hall-book__name { font-size: 1.2rem; }
+  .hall-book__band { font-size: 1.1rem; }
+}

@@ -1,0 +1,91 @@
+/* 표지: 크림색 책(왼쪽 책등 그림자) 안의 픽셀 캔버스. 앱 BookFrame 과 같은 모양. */
+:root {
+  --cover-paper: #f5efe4; /* coverRules PAPER */
+  --cover-spine: rgba(42, 22, 10, 0.22);
+  --cover-spine-line: rgba(42, 22, 10, 0.32);
+  --cover-edge: #d9cdb8;
+}
+
+.cover-book {
+  --spine: 12px;
+  display: inline-block;
+  max-width: 100%;
+  padding: 3px 7px 7px calc(var(--spine) + 3px);
+  border-radius: 4px;
+  background:
+    linear-gradient(to right, var(--cover-spine) 0 calc(var(--spine) - 2px), var(--cover-spine-line) calc(var(--spine) - 2px) var(--spine), transparent var(--spine)),
+    var(--cover-paper);
+  box-shadow: inset -2px -2px 0 var(--cover-edge), inset -4px -4px 0 var(--cover-paper), inset -6px -6px 0 var(--cover-edge);
+}
+.cover-book--small { --spine: 5px; padding: 2px 3px 3px calc(var(--spine) + 2px); box-shadow: inset -2px -2px 0 var(--cover-edge); }
+.cover-book--medium { --spine: 8px; }
+
+.cover-book__canvas {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  image-rendering: pixelated;
+}
+
+.shelf-host {
+  margin: var(--sp-8) auto var(--sp-12);
+  width: auto;
+  display: flex;
+  justify-content: center;
+}
+
+.cover-open {
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  max-width: 100%;
+  transition: transform 120ms steps(2);
+}
+.cover-open:hover:not(:disabled) { transform: translateY(-2px); }
+.cover-open:focus-visible { outline: 2px solid var(--lamp); outline-offset: 2px; }
+.cover-open:disabled { cursor: default; }
+
+.cover-info {
+  margin: 0 0 var(--sp-8);
+  text-align: center;
+  font-size: 1.3rem;
+  color: var(--text-secondary);
+}
+
+.cover-volumes {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--sp-4);
+}
+.cover-volumes__btn {
+  padding: 2px var(--sp-8);
+  border: 2px solid var(--px-line);
+  background: var(--surface-card-alt);
+  color: var(--text-base);
+  font: inherit;
+  font-size: 1.2rem;
+  cursor: pointer;
+}
+.cover-volumes__btn:hover { border-color: var(--lamp); }
+.cover-volumes__btn:focus-visible { outline: 2px solid var(--lamp); outline-offset: 1px; }
+
+/* ── 표지 칠하기 (coverInk.js) ── */
+.ink-dialog { width: min(640px, calc(100vw - 32px)); }
+.ink-dialog__hint { margin-top: var(--sp-12); font-size: 1.3rem; color: var(--text-secondary); }
+.ink-dialog__stage {
+  display: grid;
+  place-items: center;
+  margin: var(--sp-12) 0;
+  padding: 8px;
+  background: var(--well);
+}
+.ink-dialog__canvas {
+  display: block;
+  image-rendering: pixelated;
+  cursor: crosshair;
+  touch-action: none; /* 끌어서 고르는 동안 화면이 움직이지 않게 */
+}
+.ink-dialog .reader__foot { flex-wrap: wrap; justify-content: flex-end; }
+.ink-dialog .reader__foot > :first-child { margin-right: auto; }

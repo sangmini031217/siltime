@@ -17,7 +17,6 @@
  *   · CSV 를 엑셀로 열 때 수식으로 실행되는 "CSV 수식 주입" 방지 (= + - @ 로 시작하는 글자)
  */
 
-import { DOT_TYPE_LABEL, GROUND_ROW } from "./config.js";
 import { buildFieldRows, calculateFieldMastery } from "./fieldMastery.js";
 import {
   aggregateTree,
@@ -109,10 +108,6 @@ export function buildDatasets(tree, now = new Date()) {
   const seedId = cleanText(tree.seedId);
   const nickname = cleanText(tree.ownerNickname);
 
-  const categoryName = new Map(
-    (Array.isArray(tree.categories) ? tree.categories : []).map((c) => [String(c.id), String(c.name)]),
-  );
-
   /* 1. 요약 */
   const summarySheet = {
     name: SHEET_NAMES.summary,
@@ -122,7 +117,7 @@ export function buildDatasets(tree, now = new Date()) {
       { label: "단위", desc: "값의 단위", width: 10 },
     ],
     rows: [
-      ["Seed ID", seedId, ""],
+      ["친구 코드", seedId, ""],
       ["닉네임", nickname, ""],
       ["앱 내보낸 시각(UTC)", cleanText(tree.exportedAt ?? ""), "ISO 8601"],
       ["파일 생성 시각(UTC)", now.toISOString(), "ISO 8601"],
@@ -130,11 +125,11 @@ export function buildDatasets(tree, now = new Date()) {
       ["누적 집중", roundTo(totalSeconds / 3600, 2), "시간"],
       ["10,000시간 달성률", roundTo(calculateMasteryPercent(totalSeconds), 2), "%"],
       ["10,000시간까지 남은 시간", roundTo(Math.max(0, 10_000 - totalSeconds / 3600), 2), "시간"],
-      ["성장 단계", cleanText(stage.label), ""],
+      ["서재 단계", cleanText(stage.label), ""],
       ["누적 세션 수", Math.round(summary.sessionCount), "회"],
-      ["성장 점 수(씨앗·잡초 제외)", summary.dotCount, "개"],
-      ["잡초 수", summary.weedCount, "개"],
-      ["나무 높이", summary.treeHeight, "칸"],
+      ["꽂힌 책", summary.volumeCount, "권"],
+      ["잉크 얼룩", summary.weedCount, "개"],
+      ["기록한 날", summary.activeDays, "일"],
       ["평균 집중", Math.round(summary.avgFocusSeconds), "초"],
       ["최고 집중", Math.round(summary.maxFocusSeconds), "초"],
       ["최장 연속", Math.round(summary.longestStreakDays), "일"],
@@ -179,10 +174,10 @@ export function buildDatasets(tree, now = new Date()) {
       { label: "카테고리", desc: "앱에 표시되는 카테고리 이름 (하위는 '상위 > 하위')", width: 28 },
       { label: "대분류", desc: "카테고리 이름의 첫 번째 단계", width: 16 },
       { label: "유형", desc: "일반 / 미분류(카테고리 없이 기록) / 기타(항목이 많아 합친 묶음)", width: 10 },
-      { label: "점 수", desc: "이 카테고리에 속한 성장 점의 개수", unit: "개", width: 10 },
+      { label: "세션 수", desc: "이 카테고리로 기록된 세션의 개수", unit: "회", width: 10 },
       { label: "총 집중(초)", desc: "이 카테고리에 직접 기록된 집중 시간", unit: "초", width: 14 },
       { label: "총 집중(시간)", desc: "총 집중(초)를 시간으로 환산 (소수 2자리)", unit: "시간", width: 14 },
-      { label: "점당 평균 집중(초)", desc: "점에 기록된 집중 시간의 평균", unit: "초", width: 18 },
+      { label: "세션 평균 집중(초)", desc: "세션 한 번의 평균 집중 시간", unit: "초", width: 18 },
       { label: "비중(%)", desc: "전체 카테고리 합계 중 이 카테고리의 비율", unit: "%", width: 10 },
     ],
     rows: summary.categories.map((category) => {
@@ -192,62 +187,50 @@ export function buildDatasets(tree, now = new Date()) {
         cleanText(category.name),
         cleanText(rootOf(category.name)),
         type,
-        category.dotCount,
+        category.sessionCount,
         Math.round(category.focusSeconds),
         roundTo(category.focusSeconds / 3600, 2),
-        category.dotCount > 0 ? Math.round(category.avgDotFocusSeconds) : null,
+        category.sessionCount > 0 ? Math.round(category.avgSessionSeconds) : null,
         roundTo(category.share, 2),
       ];
     }),
   };
 
-  /* 4. 기록 — 점 하나가 한 줄. 오래된 것부터 */
-  const dated = [];
-  const undated = [];
-  (Array.isArray(tree.dots) ? tree.dots : []).forEach((dot) => {
-    const time = Date.parse(dot.createdAt ?? "");
-    (Number.isNaN(time) ? undated : dated).push({ dot, time });
-  });
-  dated.sort((a, b) => a.time - b.time);
-  const ordered = [...dated, ...undated.map((entry) => ({ ...entry, time: NaN }))];
-
+  /* 4. 기록 — 세션 하나가 한 줄. 오래된 것부터 (메모는 서버에 없어 담기지 않습니다) */
   const recordsSheet = {
     name: SHEET_NAMES.records,
     columns: [
-      { label: "Seed ID", desc: "사용자 식별용 Seed ID. 여러 사람의 파일을 합쳐도 구분됩니다", width: 16 },
+      { label: "친구 코드", desc: "사용자 식별용 친구 코드. 여러 사람의 파일을 합쳐도 구분됩니다", width: 16 },
       { label: "닉네임", desc: "사용자가 정한 이름", width: 14 },
-      { label: "순번", desc: "오래된 기록부터 1, 2, 3 ... (날짜 없는 기록은 맨 뒤)", width: 8 },
-      { label: "일시(UTC)", desc: "기록 시각. ISO 8601, 세계 표준시", width: 22 },
-      { label: "날짜(KST)", desc: "한국 시간 기준 날짜 (YYYY-MM-DD)", width: 12 },
-      { label: "종류", desc: "씨앗 / 가지 / 잎 / 잡초", width: 8 },
-      { label: "카테고리", desc: "기록된 카테고리 이름. 없으면 빈칸", width: 24 },
+      { label: "순번", desc: "오래된 세션부터 1, 2, 3 ...", width: 8 },
+      { label: "시작(UTC)", desc: "세션 시작 시각. ISO 8601, 세계 표준시", width: 22 },
+      { label: "끝(UTC)", desc: "세션 끝난 시각. ISO 8601, 세계 표준시", width: 22 },
+      { label: "날짜(KST)", desc: "끝난 시각의 한국 시간 날짜 (YYYY-MM-DD)", width: 12 },
+      { label: "카테고리", desc: "기록된 카테고리 이름. 없으면 미분류", width: 24 },
       { label: "대분류", desc: "카테고리 이름의 첫 번째 단계", width: 14 },
-      { label: "집중시간(초)", desc: "이 기록에 쌓인 집중 시간. 잡초는 0", unit: "초", width: 14 },
+      { label: "집중시간(초)", desc: "세션의 실제 집중 시간", unit: "초", width: 14 },
       { label: "집중시간(분)", desc: "집중시간(초)를 분으로 환산 (소수 2자리)", unit: "분", width: 14 },
-      { label: "잡초 개수", desc: "잡초 기록이 쌓인 개수. 잡초가 아니면 빈칸", unit: "개", width: 10 },
-      { label: "x좌표", desc: "나무 격자의 열 번호 (0부터, 왼쪽이 0)", width: 8 },
-      { label: "y좌표", desc: `나무 격자의 행 번호 (0부터, 위쪽이 0, 땅은 ${GROUND_ROW})`, width: 8 },
-      { label: "색상", desc: "점 색상 (#RRGGBB)", width: 10 },
+      { label: "책장에 쌓인 초", desc: "잉크 얼룩 감속을 적용한 뒤 책장에 쌓인 시간", unit: "초", width: 14 },
+      { label: "잉크 얼룩", desc: "이 세션 중 딴짓으로 생긴 얼룩 수", unit: "개", width: 10 },
+      { label: "권", desc: "이 세션이 담긴 책 번호 (1~60)", width: 6 },
     ],
-    rows: ordered.map(({ dot, time }, index) => {
-      const isWeed = dot.type === "weed";
-      const name = dot.categoryId ? categoryName.get(String(dot.categoryId)) ?? "미분류" : "";
-      const focus = Math.max(0, toFiniteNumber(dot.focusSeconds));
+    rows: summary.sessions.map((s, index) => {
+      const name = tree.categories?.[s[4]]?.name ?? "미분류";
+      const end = new Date(s[1] * 1000).toISOString();
       return [
         seedId,
         nickname,
         index + 1,
-        Number.isNaN(time) ? "" : new Date(time).toISOString(),
-        Number.isNaN(time) ? "" : kstDate(dot.createdAt),
-        cleanText(DOT_TYPE_LABEL[dot.type] ?? dot.type),
+        new Date(s[0] * 1000).toISOString(),
+        end,
+        kstDate(end),
         cleanText(name),
-        cleanText(name ? rootOf(name) : ""),
-        Math.round(focus),
-        roundTo(focus / 60, 2),
-        isWeed ? Math.max(1, Math.round(toFiniteNumber(dot.count, 1))) : null,
-        dot.x,
-        dot.y,
-        cleanText(dot.colorHex ?? ""),
+        cleanText(rootOf(name)),
+        Math.round(s[2]),
+        roundTo(s[2] / 60, 2),
+        Math.round(s[3]),
+        s[5],
+        s[6],
       ];
     }),
   };

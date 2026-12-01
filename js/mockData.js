@@ -1,446 +1,39 @@
 /**
- * mockData.js — 오프라인/데모용 트리 익스포트 JSON
+ * mockData.js — 오프라인/시연용 샘플 서재
  *
- * 실제 SilTime iOS 앱이 내보내는 형태와 동일한 스키마를 사용합니다.
- *  - 지면 씨앗: (12, 31)
- *  - 씨앗에서 위로 이어지는 줄기/가지: 각 점은 카테고리 colorHex 를 가집니다.
- *  - 잡초(weed): 지면 행에 초록 점, 같은 칸에 여러 개가 쌓입니다.
+ * 서버(`GET /api/tree/:seed`, `/api/community/*`)와 같은 형태입니다.
+ * 세션 한 건 = [시작, 끝, 초, 성장 초, 분야 위치, 얼룩, 권]. 메모는 없습니다(서버에도 없음).
+ * 같은 Seed ID 는 언제나 같은 서재가 나오도록 고정 시드 난수를 씁니다.
  */
 
-import { COLS, DOT_TYPE, GROUND_ROW, MILESTONE_STAGES, PALETTE, ROWS } from "./config.js";
+import { buildVolumes, dayKey } from "./pixelLibrary.js";
+import { dotsOf, inkFor } from "./coverRules.js";
+import { SAMPLE_COVER_ART } from "./sampleCoverArt.js";
+import { currentWeekKeyKST } from "./hallRules.js";
 
-/* ── 카테고리 정의 ──────────────────────────────────────────────────────── */
-
-const CATEGORIES = [
-  { id: "dev", name: "개발", colorHex: "#00754A", focusSeconds: 2_412_000 },
-  { id: "design", name: "디자인", colorHex: "#CBA258", focusSeconds: 928_800 },
-  { id: "reading", name: "독서", colorHex: "#6F8F7D", focusSeconds: 561_600 },
-  { id: "fitness", name: "운동", colorHex: "#8D6E63", focusSeconds: 313_200 },
-  { id: "language", name: "외국어", colorHex: "#7B4B5A", focusSeconds: 190_800 },
-];
-
-const COLOR_BY_CATEGORY = new Map(CATEGORIES.map((c) => [c.id, c.colorHex]));
-
-/* ── 나무 형태: 48x64 격자에 직접 생성 ───────────────────────────────────── */
-
-/**
- * 이전에는 24x32 로 손배치한 좌표를 48x64 로 옮겨 심었습니다. 그러면 점이
- * 41개뿐이라 넓어진 격자가 거의 비어 보이고, 같은 유저의 갤러리 카드가
- * 420점이라고 표시해 숫자가 어긋났습니다.
- *
- * 그래서 48x64 규모로 직접 생성합니다. 1,224시간이면 iOS 레벨 곡선상 Lv.49,
- * 누적 지급 도트가 1,225개이므로 420점은 자연스러운 수치입니다.
- *
- * 색은 카테고리 비중에 비례해 배분합니다. 그래야 캔버스의 색 분포와
- * 카테고리 분포 패널이 서로 모순되지 않습니다.
- */
-// 씨앗을 포함한 총 배치 수. 갤러리 카드의 `dotCount`(성장점 420)와
-// 맞추려면 씨앗 1개를 더해 421 이어야 합니다.
-const MAIN_DOT_COUNT = 421;
-
-const EXPORT_EPOCH_MS = Date.parse("2025-11-02T09:00:00.000Z");
+/** 샘플의 "지금"은 페이지를 연 시각입니다. 모든 샘플 기록은 이 시각 전에 끝나고, 최근 기록이 늘 어제·오늘에 있습니다. */
+const NOW_MS = Date.now();
 const ONE_DAY_MS = 86_400_000;
-
-/** 결정적(deterministic) 의사 난수 — 매 실행마다 동일한 데모 데이터 보장 */
-function pseudoRandom(index) {
-  const x = Math.sin(index * 12.9898) * 43758.5453;
-  return x - Math.floor(x);
-}
-
-/**
- * 카테고리 비중에 비례한 색 "티켓" 배열.
- *
- * 순환 배분하면 비중이 무시되어 모든 카테고리가 같은 수가 됩니다.
- * 개발 55% 면 전체 점의 55% 가 개발 색이어야 합니다.
- */
-function buildColorTickets(count) {
-  const total = CATEGORIES.reduce((sum, c) => sum + c.focusSeconds, 0);
-  const tickets = [];
-  for (const category of CATEGORIES) {
-    const share = Math.round((count * category.focusSeconds) / total);
-    for (let i = 0; i < share; i += 1) {
-      tickets.push({ id: category.id, hex: category.colorHex });
-    }
-  }
-  while (tickets.length < count) {
-    tickets.push({ id: CATEGORIES[0].id, hex: CATEGORIES[0].colorHex });
-  }
-
-  // 결정적으로 섞습니다 (Fisher-Yates).
-  //
-  // 섞지 않으면 수관을 "중심에서 가까운 칸부터" 채우는 순서와 티켓 순서가
-  // 겹쳐, 가운데는 개발색, 그 바깥은 디자인색… 하는 동심원 과녁이 나옵니다.
-  // 섞으면 비중은 그대로 유지되면서 색이 잎처럼 흩뿌려집니다.
-  const shuffled = tickets.slice(0, count);
-  for (let i = shuffled.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(pseudoRandom(i * 2.718 + 7) * (i + 1));
-    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-  }
-  return shuffled;
-}
-
-/** 48x64 격자에 메인 샘플 트리를 생성합니다. */
-function buildMainTree() {
-  const centerX = Math.floor(COLS / 2);
-  const taken = new Set();
-  const dots = [];
-  const tickets = buildColorTickets(MAIN_DOT_COUNT);
-  let ticketCursor = 0;
-  let rollCursor = 0;
-  const roll = () => pseudoRandom(rollCursor++);
-
-  const put = (x, y, type, forced) => {
-    if (x < 0 || x >= COLS || y < 0 || y > GROUND_ROW) return false;
-    const key = `${x},${y}`;
-    if (taken.has(key)) return false;
-    taken.add(key);
-
-    const ticket = forced ?? tickets[ticketCursor++ % tickets.length];
-    const index = dots.length;
-    dots.push({
-      id: `dot-${x}-${y}`,
-      x,
-      y,
-      type,
-      categoryId: ticket.id,
-      colorHex: ticket.hex,
-      // 잎은 짧게, 줄기/가지는 길게 — 세션 길이가 구조와 어울리도록
-      focusSeconds:
-        type === DOT_TYPE.LEAF
-          ? 900 + Math.round(roll() * 3600)
-          : 1800 + Math.round(roll() * 4200),
-      createdAt: new Date(EXPORT_EPOCH_MS - (index + 1) * ONE_DAY_MS * 1.2).toISOString(),
-    });
-    return true;
-  };
-
-  // ── 씨앗 (바닥 중앙)
-  put(centerX, GROUND_ROW, DOT_TYPE.SEED, { id: null, hex: PALETTE.seed });
-
-  // ── 줄기: 아래쪽이 굵은 밑동
-  const trunkHeight = 29;
-  const trunkTopY = GROUND_ROW - trunkHeight;
-  let x = centerX;
-  for (let i = 1; i <= trunkHeight; i += 1) {
-    if (roll() < 0.18) x += roll() < 0.5 ? -1 : 1;
-    x = Math.max(3, Math.min(COLS - 4, x));
-    const y = GROUND_ROW - i;
-    put(x, y, DOT_TYPE.BRANCH);
-    if (i < trunkHeight * 0.7) put(x + 1, y, DOT_TYPE.BRANCH);
-    if (i < trunkHeight * 0.4) put(x - 1, y, DOT_TYPE.BRANCH);
-    if (i < trunkHeight * 0.18) put(x + 2, y, DOT_TYPE.BRANCH);
-  }
-
-  // ── 뿌리: 바닥을 따라 좌우로
-  for (let step = 1; step <= 6; step += 1) {
-    put(centerX - step, GROUND_ROW, DOT_TYPE.BRANCH);
-    put(centerX + step, GROUND_ROW, DOT_TYPE.BRANCH);
-    if (step <= 3) {
-      put(centerX - step, GROUND_ROW - 1, DOT_TYPE.BRANCH);
-      put(centerX + step, GROUND_ROW - 1, DOT_TYPE.BRANCH);
-    }
-  }
-
-  // ── 가지: 줄기 중상단에서 좌우로 비스듬히
-  for (let a = 0; a < 5; a += 1) {
-    const anchorY = trunkTopY + Math.round(((a + 1) / 6) * trunkHeight * 0.95);
-    const span = 5 + Math.round(roll() * 5);
-    for (const dir of [-1, 1]) {
-      let bx = x;
-      let by = anchorY;
-      for (let step = 1; step <= span; step += 1) {
-        bx += dir;
-        if (step % 2 === 0) by -= 1;
-        put(bx, by, DOT_TYPE.BRANCH);
-      }
-    }
-  }
-
-  // ── 수관: 줄기 상단 중심의 납작한 타원.
-  // 중심에서 가까운 칸부터 채워, 점이 모자라도 가운데가 빈 고리가 되지 않게.
-  const radius = 9;
-  const crownY = Math.max(2, trunkTopY - 2);
-  const cells = [];
-  for (let dy = -radius; dy <= radius; dy += 1) {
-    for (let dx = -Math.round(radius * 1.3); dx <= Math.round(radius * 1.3); dx += 1) {
-      const norm = (dx * dx) / (radius * 1.3 * radius * 1.3) + (dy * dy) / (radius * radius);
-      if (norm <= 1) cells.push({ x: x + dx, y: crownY + dy, norm });
-    }
-  }
-  cells.sort((a, b) => a.norm - b.norm);
-  for (const cell of cells) {
-    if (dots.length >= MAIN_DOT_COUNT) break;
-    if (cell.norm > 0.74 && roll() < 0.42) continue;
-    put(cell.x, cell.y, DOT_TYPE.LEAF);
-  }
-
-  // ── 부족분은 8방향 이웃으로 메웁니다 (인접 규칙 유지)
-  let guard = 0;
-  while (dots.length < MAIN_DOT_COUNT && guard < MAIN_DOT_COUNT * 12) {
-    guard += 1;
-    const anchor = dots[Math.floor(roll() * dots.length)];
-    const dx = Math.floor(roll() * 3) - 1;
-    const dy = Math.floor(roll() * 3) - 1;
-    if (dx === 0 && dy === 0) continue;
-    put(anchor.x + dx, anchor.y + dy, DOT_TYPE.LEAF);
-  }
-
-  return dots;
-}
-
-/** 잡초 — [x, count]. 48칸으로 넓어졌으므로 좌우로 더 흩뿌립니다. */
-const WEED_SPOTS = [[6, 3], [10, 1], [14, 1], [34, 2], [38, 4], [42, 2], [45, 1]];
-
-function buildWeeds() {
-  return WEED_SPOTS.map(([x, count], index) => ({
-    id: `weed-${x}-${GROUND_ROW}`,
-    x,
-    y: GROUND_ROW,
-    type: DOT_TYPE.WEED,
-    count,
-    categoryId: null,
-    colorHex: PALETTE.weed,
-    focusSeconds: 0,
-    createdAt: new Date(EXPORT_EPOCH_MS - (index + 1) * ONE_DAY_MS).toISOString(),
-  }));
-}
-
-/**
- * 대표 나무의 점별 집중 시간·기록 날짜를 카테고리 총합과 맞춥니다.
- *
- * `buildMainTree` 는 점마다 15~80분을 따로 뽑기 때문에 카테고리별 점 시간 합이
- * 카테고리 누적 시간(예: 개발 670시간)의 3분의 1에도 못 미칩니다. 전적 화면의
- * 카테고리 표가 두 숫자를 나란히 보여 주므로 눈에 띄게 어긋납니다. 또 씨앗이
- * 가장 최근 날짜라서 기록 목록의 순서가 거꾸로였습니다.
- *
- * 점의 위치·색·개수는 그대로 두고 시간과 날짜만 다시 나눕니다.
- */
-function reconcileMainTree(dots) {
-  const growth = dots.filter((dot) => dot.type !== DOT_TYPE.SEED && dot.type !== DOT_TYPE.WEED);
-  const roll = (n) => pseudoRandom(n * 3.17 + 91);
-
-  const weights = growth.map((_, i) => 0.5 + roll(i));
-  const weightSum = new Map();
-  growth.forEach((dot, i) => {
-    weightSum.set(dot.categoryId, (weightSum.get(dot.categoryId) ?? 0) + weights[i]);
-  });
-  const secondsByCategory = new Map(CATEGORIES.map((c) => [c.id, c.focusSeconds]));
-  growth.forEach((dot, i) => {
-    dot.focusSeconds = Math.round(
-      ((secondsByCategory.get(dot.categoryId) ?? 0) * weights[i]) / (weightSum.get(dot.categoryId) || 1),
-    );
-  });
-
-  // 씨앗이 가장 오래되고 위로 자랄수록 최근 (약 1.2일 간격은 기존 값 유지)
-  const nonWeed = dots.filter((dot) => dot.type !== DOT_TYPE.WEED);
-  nonWeed.forEach((dot, index) => {
-    dot.createdAt = new Date(
-      EXPORT_EPOCH_MS - (nonWeed.length - 1 - index) * ONE_DAY_MS * 1.2,
-    ).toISOString();
-  });
-  return dots;
-}
-
-const DOTS = reconcileMainTree([...buildMainTree(), ...buildWeeds()]);
-
-
-const TOTAL_FOCUS_SECONDS = CATEGORIES.reduce((sum, c) => sum + c.focusSeconds, 0);
-
-/* ── 익스포트 페이로드 ──────────────────────────────────────────────────── */
-
-/**
- * @typedef {Object} TreeExport
- * @property {string} schemaVersion
- * @property {string} seedId
- * @property {string} ownerNickname
- * @property {string} exportedAt
- * @property {{cols:number, rows:number}} grid
- * @property {{x:number, y:number}} seed
- * @property {number} globalFocusSeconds
- * @property {{stageId:string}} milestone
- * @property {Array<Object>} categories
- * @property {Array<Object>} dots
- */
-
-/** @type {TreeExport} */
-export const MOCK_TREE = Object.freeze({
-  schemaVersion: "1.2",
-  seedId: "SEED-7F3A29",
-  ownerNickname: "집중하는 상민",
-  exportedAt: new Date(EXPORT_EPOCH_MS).toISOString(),
-  timezone: "Asia/Seoul",
-  grid: { cols: COLS, rows: ROWS },
-  seed: { x: Math.floor(COLS / 2), y: GROUND_ROW },
-  globalFocusSeconds: TOTAL_FOCUS_SECONDS,
-  sessionCount: 1_842,
-  activeDays: 520,
-  longestStreakDays: 96,
-  milestone: { stageId: "young-tree" },
-  categories: CATEGORIES,
-  dots: DOTS,
-});
-
-/** 새 객체로 복제해 반환 (렌더러가 원본을 변형하지 못하도록) */
-export function getMockTree() {
-  return structuredClone
-    ? structuredClone(MOCK_TREE)
-    : JSON.parse(JSON.stringify(MOCK_TREE));
-}
-
-/* ═══════════════════════════════════════════════════════════════════════════
-   커뮤니티 목 데이터 — 갤러리 / 리더보드 / 전역 통계
-   Worker 가 아직 없거나 조회에 실패했을 때 화면을 채우는 폴백입니다.
-   `GET /api/community/feed` · `GET /api/community/stats` 응답 스키마와
-   형태가 같습니다.
-   ═══════════════════════════════════════════════════════════════════════════ */
+const THIS_WEEK_KEY = currentWeekKeyKST(new Date(NOW_MS));
+/** 이번 주 월요일 0시(KST). 이번 주 값은 이 뒤에 끝난 세션의 합이라 그 사람 서재의 기록과 맞습니다. */
+const WEEK_START_MS = Date.parse(`${THIS_WEEK_KEY}T00:00:00+09:00`);
+/** 이번 주가 걸친 날 수(월요일 0시 30분이면 1, 일요일 밤이면 7). 이번 주 상한은 하루 6시간 × 이 값. */
+export const WEEK_DAYS_SO_FAR = Math.max(1, Math.ceil((NOW_MS - WEEK_START_MS) / ONE_DAY_MS));
+/** 이번 주 값의 상한: 누적의 25%, 지난 날마다 6시간. */
+export const WEEK_SHARE_MAX = 0.25;
+export const WEEK_HOURS_PER_DAY_MAX = 6;
 
 /** 갤러리 카드에 쓰이는 전역 카테고리 색 사전 */
 export const GLOBAL_CATEGORIES = Object.freeze([
-  { id: "coding", name: "코딩", colorHex: "#00754A" },
-  { id: "language", name: "언어", colorHex: "#7B4B5A" },
-  { id: "major", name: "전공", colorHex: "#B7791F" },
-  { id: "reading", name: "독서", colorHex: "#6F8F7D" },
-  { id: "fitness", name: "운동", colorHex: "#8D6E63" },
-  { id: "design", name: "디자인", colorHex: "#CBA258" },
+  { id: "coding", name: "코딩", colorHex: "#1F7A45" },
+  { id: "language", name: "언어", colorHex: "#6E3E52" },
+  { id: "major", name: "전공", colorHex: "#A86A16" },
+  { id: "reading", name: "독서", colorHex: "#2C4A78" },
+  { id: "fitness", name: "운동", colorHex: "#B8401C" },
+  { id: "design", name: "디자인", colorHex: "#C8643A" },
 ]);
 
 const CATEGORY_BY_ID = new Map(GLOBAL_CATEGORIES.map((c) => [c.id, c]));
-
-/**
- * 유저 한 명의 미니 분재를 생성합니다.
- *
- * 격자 전체를 손으로 찍을 수는 없으므로, 결정적 의사 난수로 "바닥에서
- * 위로 자라는" 형태를 만듭니다. 같은 seedId 는 언제나 같은 모양이 나와서
- * 새로고침해도 갤러리가 흔들리지 않습니다.
- *
- * @param {string} seedId 모양을 결정하는 시드
- * @param {number} dotCount 점 개수
- * @param {string[]} categoryIds 사용할 카테고리
- * @returns {Array<{x:number,y:number,type:string,colorHex:string}>}
- */
-function growMiniTree(seedId, dotCount, categoryIds) {
-  // FNV-1a 로 문자열을 32비트 시드로 접습니다.
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < seedId.length; i += 1) {
-    hash = ((hash ^ seedId.charCodeAt(i)) * 0x01000193) >>> 0;
-  }
-  let state = hash || 1;
-  const random = () => {
-    // xorshift32 — 결정적이고 가볍습니다.
-    state ^= state << 13;
-    state ^= state >>> 17;
-    state ^= state << 5;
-    state >>>= 0;
-    return state / 0xffffffff;
-  };
-
-  const centerX = Math.floor(COLS / 2);
-  const taken = new Set();
-  const dots = [];
-
-  /**
-   * 카테고리 색을 고릅니다.
-   *
-   * 순환 배분하면 수관을 중심 거리순으로 채우는 순서와 맞물려 동심원
-   * 과녁이 생깁니다. 매번 무작위로 뽑아 잎처럼 섞이게 합니다.
-   */
-  const nextColor = () => {
-    const id = categoryIds[Math.floor(random() * categoryIds.length)];
-    return { id, hex: CATEGORY_BY_ID.get(id)?.colorHex ?? PALETTE.branch };
-  };
-
-  const put = (x, y, type, forced) => {
-    if (x < 0 || x >= COLS || y < 0 || y > GROUND_ROW) return false;
-    const key = `${x},${y}`;
-    if (taken.has(key)) return false;
-    taken.add(key);
-    const color = forced ?? nextColor();
-    dots.push({
-      x,
-      y,
-      type,
-      colorHex: color.hex,
-      categoryId: color.id ?? null,
-    });
-    return true;
-  };
-
-  // ── 씨앗
-  put(centerX, GROUND_ROW, DOT_TYPE.SEED, { hex: PALETTE.seed, id: null });
-
-  // ── 줄기
-  // 높이를 점 개수의 제곱근에 비례시킵니다. 선형으로 묶으면 점이 많은 유저가
-  // 격자 천장까지 치솟는 "국수" 가 됩니다. 제곱근이면 점이 늘어날수록
-  // 높이보다 수관이 자라, 나무 실루엣이 유지됩니다.
-  const trunkHeight = Math.max(
-    6,
-    Math.min(Math.round(ROWS * 0.46), Math.round(Math.sqrt(dotCount) * 1.7)),
-  );
-  const trunkTopY = GROUND_ROW - trunkHeight;
-
-  let x = centerX;
-  for (let i = 1; i <= trunkHeight; i += 1) {
-    if (random() < 0.2) x += random() < 0.5 ? -1 : 1;
-    x = Math.max(2, Math.min(COLS - 3, x));
-    const y = GROUND_ROW - i;
-    put(x, y, DOT_TYPE.BRANCH);
-    // 아래쪽일수록 굵게 — 밑동이 두꺼운 분재 느낌
-    if (i < trunkHeight * 0.65) put(x + 1, y, DOT_TYPE.BRANCH);
-    if (i < trunkHeight * 0.35) put(x - 1, y, DOT_TYPE.BRANCH);
-  }
-
-  // ── 가지: 줄기 중상단에서 좌우로, 위로 비스듬히
-  const branchAnchors = Math.max(2, Math.round(trunkHeight / 5));
-  for (let a = 0; a < branchAnchors; a += 1) {
-    const anchorY = trunkTopY + Math.round(((a + 1) / (branchAnchors + 1)) * trunkHeight * 0.9);
-    const span = 3 + Math.round(random() * 5);
-    for (const dir of [-1, 1]) {
-      let bx = x;
-      let by = anchorY;
-      for (let step = 1; step <= span; step += 1) {
-        bx += dir;
-        if (step % 2 === 0) by -= 1;
-        put(bx, by, DOT_TYPE.BRANCH);
-      }
-    }
-  }
-
-  // ── 수관: 줄기 상단을 중심으로 한 타원 영역을 채웁니다.
-  // 남은 점 수에서 반지름을 역산해, 점이 많으면 수관이 넓어집니다.
-  const remaining = Math.max(0, dotCount - dots.length);
-  const radius = Math.max(3, Math.min(18, Math.round(Math.sqrt(remaining / 2.2))));
-  const crownY = Math.max(2, trunkTopY - Math.round(radius * 0.35));
-
-  const cells = [];
-  for (let dy = -radius; dy <= radius; dy += 1) {
-    for (let dx = -Math.round(radius * 1.25); dx <= Math.round(radius * 1.25); dx += 1) {
-      // 타원: 가로로 살짝 납작하게
-      const norm = (dx * dx) / (radius * 1.25 * radius * 1.25) + (dy * dy) / (radius * radius);
-      if (norm <= 1) cells.push({ x: x + dx, y: crownY + dy, norm });
-    }
-  }
-  // 중심에서 가까운 칸부터 채워, 점이 모자라도 가운데가 빈 고리가 되지 않게
-  cells.sort((a, b) => a.norm - b.norm);
-  for (const cell of cells) {
-    if (dots.length >= dotCount) break;
-    // 바깥쪽은 확률적으로 비워 수관 테두리를 자연스럽게
-    if (cell.norm > 0.72 && random() < 0.45) continue;
-    put(cell.x, cell.y, DOT_TYPE.LEAF);
-  }
-
-  // ── 그래도 모자라면 기존 점의 8방향 이웃으로 메웁니다 (인접 규칙 유지)
-  let guard = 0;
-  while (dots.length < dotCount && guard < dotCount * 12) {
-    guard += 1;
-    const anchor = dots[Math.floor(random() * dots.length)];
-    const dx = Math.floor(random() * 3) - 1;
-    const dy = Math.floor(random() * 3) - 1;
-    if (dx === 0 && dy === 0) continue;
-    put(anchor.x + dx, anchor.y + dy, DOT_TYPE.LEAF);
-  }
-
-  return dots;
-}
 
 /** 카테고리 분포를 비중 배열로 만듭니다. */
 function splitCategories(totalSeconds, weights) {
@@ -450,7 +43,7 @@ function splitCategories(totalSeconds, weights) {
     return {
       id: entry.id,
       name: category?.name ?? entry.id,
-      colorHex: category?.colorHex ?? PALETTE.branch,
+      colorHex: category?.colorHex ?? "#7A5230",
       focusSeconds: Math.round((totalSeconds * entry.weight) / sum),
     };
   });
@@ -597,6 +190,7 @@ function generateSeeds(count, taken) {
 }
 
 /** 갤러리/리더보드에 올릴 유저 원본 정의 (손으로 쓴 유저 + 생성 유저) */
+// 칸은 갈수록 귀해져(5,120칸 = 10,000시간) 4,200시간인 사람도 표지의 2/3쯤만 칠합니다. 시간은 줄이지 않습니다.
 const COMMUNITY_SEEDS = [
   ...HAND_SEEDS,
   ...generateSeeds(Math.max(0, SAMPLE_USER_COUNT - HAND_SEEDS.length), HAND_SEEDS),
@@ -605,191 +199,243 @@ const COMMUNITY_SEEDS = [
 /** seedId → 원본 정의 */
 const COMMUNITY_SEED_BY_ID = new Map(COMMUNITY_SEEDS.map((entry) => [entry.seedId, entry]));
 
-/**
- * 유저 한 명의 나무 점을 만듭니다. 갤러리 썸네일과 상세 전적이 같은 모양이 되도록
- * 두 곳 모두 이 함수를 씁니다.
- *
- * `growMiniTree` 는 색을 무작위로 뽑아서 점이 적으면 어떤 카테고리는 점이 하나도
- * 없을 수 있습니다. 전적 화면의 카테고리 표가 "집중 12시간 · 0점"처럼 모순되어 보이므로,
- * 점이 없는 카테고리에는 잎 점 하나를 넘겨 줍니다.
- */
-function buildUserDots(entry) {
-  const categoryIds = entry.mix.map((m) => m.id);
-  const dots = growMiniTree(entry.seedId, entry.dots, categoryIds);
+/** 대표 샘플 (둘러보기 버튼). */
+const MAIN_SEED_ID = "SEED-7F3A29";
 
-  const used = new Set(dots.map((dot) => dot.categoryId));
-  const leaves = dots.filter((dot) => dot.type === DOT_TYPE.LEAF);
-  let cursor = leaves.length - 1;
-  for (const id of categoryIds) {
-    if (used.has(id) || cursor < 0) continue;
-    const dot = leaves[cursor];
-    dot.categoryId = id;
-    dot.colorHex = CATEGORY_BY_ID.get(id)?.colorHex ?? dot.colorHex;
-    cursor -= 1;
+const treeCache = new Map();
+
+/* ── 샘플 표지 ───────────────────────────────────────────────────────────
+ * 모든 샘플이 표지를 가집니다: 풍경 여섯 장(sampleCoverArt.js) 또는 간단한 도형 그림을 4단계(도화지 전체)로.
+ * 번 도트(처음엔 5분에 한 칸, 갈수록 귀해짐)만큼만, 드문 색부터 골라 칠한 모습(coverInk)이라 손으로 칠한 듯 보입니다.
+ */
+const SAMPLE_COVERS = {
+  // 누적 상위권은 그림을 정해 둡니다. 1위(차분한 여행자)는 숲속 오두막. 나머지는 seedId 로 고릅니다(coverArtFor).
+  "SEED-CE752C": "cabin",
+  "SEED-FB0198": "lake",
+  "SEED-C7327C": "lighthouse",
+  "SEED-C85F4E": "autumn",
+  "SEED-104D1B": "desk",
+  "SEED-C5D3E6": "camp",
+  "SEED-31869C": "cabin",
+  "SEED-70C356": "lake",
+  "SEED-C84A8C": "lighthouse",
+  "SEED-68E75F": "autumn",
+  "SEED-A41C07": "desk",
+  "SEED-2387DA": "camp",
+  "SEED-B92D55": "cabin",
+  "SEED-3C8F77": "lake",
+  "SEED-BCEC1A": "lighthouse",
+  "SEED-E05B64": "autumn",
+  "SEED-D8BDCA": "desk",
+  "SEED-7F3A29": "camp",
+  "SEED-F38C92": "cabin",
+  "SEED-5EA135": "lake",
+  "SEED-716F39": "lighthouse",
+  "SEED-2B6E40": "autumn",
+};
+
+const SCENES = Object.values(SAMPLE_COVER_ART);
+
+const hashOf = (text) => [...text].reduce((acc, ch) => (Math.imul(acc, 31) + ch.charCodeAt(0)) >>> 0, 17);
+
+/** 간단한 도형 표지(64×80, tree.cover 형식): 하늘·땅 띠에 해 하나, 네모 몇 개. 같은 seed 는 같은 그림. */
+export function shapeCover(seed) {
+  const random = seededRandom(seed);
+  const pick = (list) => list[Math.floor(random() * list.length)];
+  const sky = pick(["4", "9", "1"]);
+  const ground = pick(["2", "3", "a"]);
+  const sun = pick(["5", "0", "1"]);
+  const horizon = 40 + Math.floor(random() * 20);
+  const sx = 10 + Math.floor(random() * 44);
+  const sy = 8 + Math.floor(random() * 16);
+  const r = 4 + Math.floor(random() * 5);
+  const boxes = Array.from({ length: 2 + Math.floor(random() * 3) }, () => {
+    const w = 6 + Math.floor(random() * 12);
+    const h = 6 + Math.floor(random() * 14);
+    return { x: Math.floor(random() * (64 - w)), y: horizon - h + 4, w, h, c: pick(["0", "6", "7", "8", "b"]) };
+  });
+  let out = "";
+  for (let y = 0; y < 80; y += 1) {
+    for (let x = 0; x < 64; x += 1) {
+      const box = boxes.find((b) => x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h);
+      out += box ? box.c : (x - sx) ** 2 + (y - sy) ** 2 <= r * r ? sun : y >= horizon ? ground : sky;
+    }
   }
-  return dots;
+  return out;
 }
 
-/** 갤러리 / 리더보드용 유저 목록. `GET /api/community/feed` 와 같은 형태. */
+/** 이 샘플의 표지 그림 `{ cells, sketchCount }`. 정해 둔 그림이 없으면 seedId 로 풍경 또는 도형을 고릅니다. */
+function coverArtFor(seedId) {
+  const named = SAMPLE_COVER_ART[SAMPLE_COVERS[seedId]];
+  if (named) return named;
+  const h = hashOf(seedId);
+  return h % 3 === 0 ? { cells: shapeCover(h), sketchCount: 64 * 80 } : SCENES[h % SCENES.length];
+}
+
+/**
+ * 샘플 한 명의 서재(`GET /api/tree/:seed` 와 같은 형태).
+ * 활동일에 걸쳐 하루 1~3번, 20분~2시간 반짜리 세션을 비중대로 나눠 만들고, 권은 앱 규칙으로 나눕니다.
+ */
+function buildUserTree(entry) {
+  if (treeCache.has(entry.seedId)) return treeCache.get(entry.seedId);
+  const random = seededRandom(hashOf(entry.seedId));
+  const categories = splitCategories(entry.hours * 3600, entry.mix).map((c) => ({ ...c, focusSeconds: 0 }));
+  const weightSum = entry.mix.reduce((acc, m) => acc + m.weight, 0) || 1;
+  // 시기(약 한 달)마다 몰두하는 분야가 바뀌어, 권마다 책 색이 달라지게 합니다.
+  const pickCategory = (d) => {
+    const focus = Math.floor(d / 30) % entry.mix.length;
+    const bonus = weightSum * 0.8;
+    let r = random() * (weightSum + bonus);
+    for (let i = 0; i < entry.mix.length; i += 1) {
+      r -= entry.mix[i].weight + (i === focus ? bonus : 0);
+      if (r <= 0) return i;
+    }
+    return entry.mix.length - 1;
+  };
+
+  const target = entry.hours * 3600;
+  const spanDays = Math.max(1, Math.round(Math.min(entry.days * 1.4, 900)));
+  const perDay = target / entry.days;
+  const activity = entry.days / spanDays;
+  const sessions = [];
+  let total = 0;
+  const sessionLength = () => Math.round((20 + random() * 130) * 60);
+  /** [from, until) 안에 clock 부터 budget 초만큼, 상한 cap 까지 세션을 놓습니다. 끝은 until 을 넘지 않음. */
+  const fill = (clock, until, budget, cap, d) => {
+    while (budget > 0 && total < cap) {
+      const seconds = Math.min(Math.max(600, Math.min(9000, sessionLength())), cap - total, Math.floor((until - clock) / 1000));
+      if (seconds < 600) break;
+      const start = Math.floor(clock / 1000);
+      const weeds = random() < 0.1 ? 1 + Math.floor(random() * 3) : 0;
+      sessions.push([start, start + seconds, seconds, seconds, pickCategory(d), weeds, 0, ...(random() < 0.12 ? [Math.floor(random() * 2)] : [])]);
+      categories[sessions[sessions.length - 1][4]].focusSeconds += seconds;
+      total += seconds;
+      budget -= seconds;
+      clock += seconds * 1000 + (20 + random() * 180) * 60_000;
+    }
+  };
+
+  // 이번 주(KST 월요일 0시 ~ 지금): 요일·시각과 상관없이 늘 조금은 있게. 상한은 누적의 25%, 지난 날마다 6시간.
+  // 600초를 빼 두는 건 누적이 목표보다 마지막 한 세션(10분 미만)만큼 모자랄 수 있어서입니다.
+  const weekCap = Math.min(target * WEEK_SHARE_MAX - 600, WEEK_HOURS_PER_DAY_MAX * 3600 * WEEK_DAYS_SO_FAR);
+  for (let i = 0; i < WEEK_DAYS_SO_FAR; i += 1) {
+    if (random() > activity) continue; // 쉬는 날
+    const dayStart = WEEK_START_MS + i * ONE_DAY_MS;
+    const until = Math.min(dayStart + ONE_DAY_MS, NOW_MS);
+    let clock = dayStart + (8 + random() * 6) * 3_600_000; // 아침~점심에 시작
+    if (clock + 600_000 > until) {
+      if (WEEK_DAYS_SO_FAR > 1) continue; // 어제까지 기록이 있으면 오늘은 아직 비워 둠
+      // 월요일 이른 시각: 열에 넷쯤만, 자정 뒤 ~ 지금 사이에 시작한 세션(10분 이상이 들어갈 때만)
+      if (random() > 0.4 || until - dayStart < 660_000) continue;
+      clock = dayStart + 60_000 + random() * (until - dayStart - 660_000);
+    }
+    fill(clock, until, perDay * (0.5 + random()), weekCap, i);
+  }
+
+  // 지난주부터 거꾸로 채워 누적을 맞춥니다(목표 시간을 채우면 그 앞은 비어 있음). 지난주 일요일은 늘 기록이 있습니다.
+  for (let d = 0; d < spanDays * 3 && total < target; d += 1) {
+    if (random() > activity && d > 0) continue;
+    const dayStart = WEEK_START_MS - (d + 1) * ONE_DAY_MS; // 그날 0시(KST)
+    fill(dayStart + (8 + Math.floor(random() * 6)) * 3_600_000, dayStart + ONE_DAY_MS, perDay * (0.5 + random()), target, d + 7);
+  }
+  sessions.sort((a, b) => a[1] - b[1]);
+  const volumes = buildVolumes(sessions, (i) => categories[i]?.colorHex ?? null);
+  const days = new Set(sessions.map((s) => dayKey(s[1]))).size; // 화면(기록 탭)과 같은 기기 날짜로 셉니다
+  const tree = {
+    schemaVersion: "2.0",
+    seedId: entry.seedId,
+    nickname: entry.nickname,
+    ownerNickname: entry.nickname,
+    exportedAt: new Date(NOW_MS).toISOString(),
+    globalFocusSeconds: total,
+    sessionCount: sessions.length,
+    activeDays: days,
+    longestStreakDays: Math.min(days, Math.round(days * (0.08 + random() * 0.27)) + 3),
+    weedsGrown: sessions.reduce((sum, s) => sum + s[5], 0),
+    categories,
+    sessions,
+    companions: [{ seedId: "mock-jiwoo", nickname: "책벌레 지우" }, { seedId: "mock-hajun", nickname: "아침형 하준" }],
+    volumes,
+  };
+  const art = coverArtFor(entry.seedId);
+  Object.assign(tree, { cover: art.cells, coverStage: 4 });
+  tree.coverInk = inkFor(art.cells, Math.min(art.sketchCount, dotsOf(tree)));
+  treeCache.set(entry.seedId, tree);
+  return tree;
+}
+
+const clone = (value) => (typeof structuredClone === "function" ? structuredClone(value) : JSON.parse(JSON.stringify(value)));
+
+/** 대표 샘플 서재 (사본). */
+export function getMockTree() {
+  return clone(buildUserTree(COMMUNITY_SEED_BY_ID.get(MAIN_SEED_ID)));
+}
+
+/** 샘플 한 명의 서재 (사본). 샘플이 아니면 null. 대소문자·공백은 무시합니다. */
+export function getMockTreeFor(seedId) {
+  const id = typeof seedId === "string" ? seedId.trim().toUpperCase() : "";
+  const entry = COMMUNITY_SEED_BY_ID.get(id);
+  return entry ? clone(buildUserTree(entry)) : null;
+}
+
+/** 샘플 첫 면의 글. 그날 기록 시간과 어긋나지 않게 시간은 말하지 않습니다. */
+const SAMPLE_BODIES = [
+  "오늘은 끝까지 자리를 지켰다.\n끝나고 나니 책상 위가 조용했다.",
+  "처음 몇 분이 제일 길었다. 그다음은 금방 지나갔다.",
+  "창밖이 어두워질 때까지 한 가지만 붙잡고 있었다.",
+  "어제 막혔던 곳을 오늘은 넘었다. 작은 일이지만 적어 둔다.",
+  "핸드폰을 멀리 두니 생각보다 오래 앉아 있었다.",
+  "계획한 만큼은 못 했지만, 시작은 했다.",
+  "# 오늘 한 일\n- 1장 고쳐 쓰기\n- 참고 글 두 편 읽기\n## 내일\n[x] 자료 모으기\n[ ] 2장 시작",
+];
+
+/**
+ * 샘플 서재의 책 한 권(네트워크 없이). 첫 날은 글+덧붙임, 둘째 날은 가려진 면.
+ * `GET /api/book/:seed/:n` 과 같은 형태. 권마다(첫 날짜로) 다른 글이 나옵니다.
+ */
+export function getMockBook(days) {
+  const pages = {};
+  if (days[0]) {
+    pages[days[0]] = {
+      body: SAMPLE_BODIES[hashOf(days[0]) % SAMPLE_BODIES.length],
+      rev: 2,
+      updatedAt: 0,
+      addenda: [{ day: days[1] ?? days[0], text: "나중에 보니 이날이 시작이었다." }],
+    };
+  }
+  if (days[1]) pages[days[1]] = { hidden: true };
+  return { visibility: "friends", hidden: false, pages };
+}
+
+/** 서고·갤러리·랭킹용 사람 목록. `GET /api/community/feed` 와 같은 형태. */
 export const MOCK_COMMUNITY_FEED = Object.freeze(
   COMMUNITY_SEEDS.map((entry, index) => {
-    const totalSeconds = entry.hours * 3600;
-    const categories = splitCategories(totalSeconds, entry.mix);
-    const dots = buildUserDots(entry);
-
+    const tree = buildUserTree(entry);
+    const sorted = tree.categories.slice().sort((a, b) => b.focusSeconds - a.focusSeconds);
+    const last = tree.volumes[tree.volumes.length - 1];
     return Object.freeze({
       seedId: entry.seedId,
       nickname: entry.nickname,
-      totalFocusSeconds: totalSeconds,
-      /** 레벨 — iOS FocusProgressionEngine 과 같은 곡선: n(n-1)/2 시간 */
-      level: Math.max(1, Math.floor((1 + Math.sqrt(1 + 8 * entry.hours)) / 2)),
+      totalFocusSeconds: tree.globalFocusSeconds,
+      weekFocusSeconds: tree.sessions.reduce((sum, s) => sum + (s[1] * 1000 > WEEK_START_MS ? s[2] : 0), 0),
+      weekStart: THIS_WEEK_KEY,
+      level: Math.max(1, Math.floor((1 + Math.sqrt(1 + (8 * tree.globalFocusSeconds) / 3600)) / 2)),
       likes: entry.likes,
-      // 대표 유저는 상세 전적(421점 − 씨앗)과 맞춘 값을 그대로 쓰고,
-      // 나머지는 실제로 만들어진 점 수를 씁니다. 그래야 카드의 숫자와 전적 화면의 숫자가 같습니다.
-      dotCount: entry.seedId === MOCK_TREE.seedId ? entry.dots : dots.length,
-      activeDays: entry.days,
-      /** 대표 카테고리 = 비중 1위 */
-      primaryCategory: categories.slice().sort((a, b) => b.focusSeconds - a.focusSeconds)[0],
-      categories,
-      grid: { cols: COLS, rows: ROWS },
-      dots,
-      // 최신순 정렬용. 손으로 쓴 유저는 촘촘하게, 생성 유저는 최근 3주에 걸쳐 흩뜨립니다.
+      activeDays: tree.activeDays,
+      primaryCategory: sorted[0] ?? null,
+      categories: sorted,
+      shelf: { count: tree.volumes.length, colors: tree.volumes.map((v) => v.hex), progress: last.progress, hasPages: true },
+      // 최신순 정렬용: 손으로 쓴 사람은 촘촘하게, 생성한 사람은 최근 3주에 흩뜨립니다.
       syncedAt: new Date(
-        EXPORT_EPOCH_MS -
-          (index < HAND_SEEDS.length
-            ? index * 5 * 3_600_000
-            : (HAND_SEEDS.length * 5 + pseudoRandom(index * 7.31) * 21 * 24) * 3_600_000),
+        NOW_MS - (index < HAND_SEEDS.length ? index * 5 : HAND_SEEDS.length * 5 + random01(index) * 21 * 24) * 3_600_000,
       ).toISOString(),
     });
   }),
 );
 
-/* ── 샘플 유저의 상세 전적 ──────────────────────────────────────────────────
- * 숲이나 갤러리에서 샘플 유저를 누르면 그 사람의 전적이 열려야 합니다. 서버에 없는
- * Seed ID 를 조회하면 실패하고, 실패하면 항상 대표 나무가 열려서 누구를 눌러도 같은
- * 화면이 나왔습니다. 그래서 샘플 유저는 Seed ID 만으로 상세 전적을 만들어 줍니다.
- */
-
-/** 상세 전적의 "내보낸 시각". 모든 샘플 유저가 같은 기준 시각을 씁니다. */
-const ONE_HOUR_MS = 3_600_000;
-
-/**
- * 샘플 유저의 상세 전적(`GET /api/tree/:seedId` 응답과 같은 형태)을 만듭니다.
- *
- *  · 점은 갤러리 썸네일과 같은 모양입니다 (`buildUserDots` 공유).
- *  · 점마다 집중 시간·카테고리·기록 날짜가 있어 "기록" 탭이 채워집니다.
- *  · 카테고리별 점들의 집중 시간 합이 그 카테고리의 누적 시간과 같게 나눕니다.
- *    전적 화면이 두 숫자를 나란히 보여 주기 때문에, 어긋나면 한눈에 눈에 띕니다.
- *  · 잡초는 지면 행에서 나무 밑동과 겹치지 않는 자리에 흩뿌립니다.
- *
- * @param {string} seedId
- * @returns {object|null} 샘플 유저가 아니면 null
- */
-function buildUserTree(seedId) {
-  const entry = COMMUNITY_SEED_BY_ID.get(seedId);
-  if (!entry) return null;
-
-  const random = seededRandom(
-    [...seedId].reduce((acc, ch) => (Math.imul(acc, 31) + ch.charCodeAt(0)) >>> 0, 17),
-  );
-
-  const totalSeconds = entry.hours * 3600;
-  const categories = splitCategories(totalSeconds, entry.mix);
-  const base = buildUserDots(entry);
-  const growth = base.filter((dot) => dot.type !== DOT_TYPE.SEED);
-
-  // ── 점마다 집중 시간: 카테고리별로 무작위 가중치를 주고 그 카테고리 총합에 맞춰 나눕니다.
-  const weightByIndex = growth.map(() => 0.5 + random());
-  const weightSum = new Map();
-  growth.forEach((dot, i) => {
-    weightSum.set(dot.categoryId, (weightSum.get(dot.categoryId) ?? 0) + weightByIndex[i]);
-  });
-  const secondsByCategory = new Map(categories.map((c) => [c.id, c.focusSeconds]));
-
-  // ── 기록 날짜: 씨앗이 가장 오래되고 위로 자랄수록 최근입니다.
-  // 활동 기간(days)을 1.4배 넓혀 쉬는 날을 반영합니다.
-  const spanMs = Math.min(entry.days * 1.4, 900) * ONE_DAY_MS;
-  const stepMs = spanMs / Math.max(1, base.length);
-
-  const dots = base.map((dot, index) => {
-    const isSeed = dot.type === DOT_TYPE.SEED;
-    const growthIndex = isSeed ? -1 : index - 1;
-    const focusSeconds = isSeed
-      ? 0
-      : Math.round(
-          ((secondsByCategory.get(dot.categoryId) ?? 0) * weightByIndex[growthIndex]) /
-            (weightSum.get(dot.categoryId) || 1),
-        );
-
-    return {
-      id: `dot-${dot.x}-${dot.y}`,
-      x: dot.x,
-      y: dot.y,
-      type: dot.type,
-      categoryId: dot.categoryId,
-      colorHex: dot.colorHex,
-      focusSeconds,
-      createdAt: new Date(EXPORT_EPOCH_MS - (base.length - 1 - index) * stepMs).toISOString(),
-    };
-  });
-
-  // ── 잡초: 활동이 길수록 조금 더 생기지만 대부분 0~9개 자리.
-  const groundTaken = new Set(dots.filter((dot) => dot.y === GROUND_ROW).map((dot) => dot.x));
-  const weedSpotCount = Math.min(9, Math.floor(random() * 3 + entry.days / 180));
-  const weeds = [];
-  let guard = 0;
-  while (weeds.length < weedSpotCount && guard < 200) {
-    guard += 1;
-    const x = 1 + Math.floor(random() * (COLS - 2));
-    if (groundTaken.has(x)) continue;
-    groundTaken.add(x);
-    weeds.push({
-      id: `weed-${x}-${GROUND_ROW}`,
-      x,
-      y: GROUND_ROW,
-      type: DOT_TYPE.WEED,
-      count: 1 + Math.floor(random() * 4),
-      categoryId: null,
-      colorHex: PALETTE.weed,
-      focusSeconds: 0,
-      createdAt: new Date(EXPORT_EPOCH_MS - (1 + Math.floor(random() * 60)) * ONE_DAY_MS).toISOString(),
-    });
-  }
-
-  // 성장 단계: 누적 시간이 넘긴 마지막 단계
-  const stage =
-    [...MILESTONE_STAGES].reverse().find((s) => entry.hours >= s.minHours) ?? MILESTONE_STAGES[0];
-
-  return {
-    schemaVersion: "1.2",
-    seedId,
-    ownerNickname: entry.nickname,
-    exportedAt: new Date(EXPORT_EPOCH_MS).toISOString(),
-    timezone: "Asia/Seoul",
-    grid: { cols: COLS, rows: ROWS },
-    seed: { x: Math.floor(COLS / 2), y: GROUND_ROW },
-    globalFocusSeconds: totalSeconds,
-    sessionCount: Math.round(entry.hours * (1.1 + random() * 0.9)),
-    activeDays: entry.days,
-    longestStreakDays: Math.min(entry.days, Math.round(entry.days * (0.08 + random() * 0.27)) + 3),
-    milestone: { stageId: stage.id },
-    categories,
-    dots: [...dots, ...weeds],
-  };
-}
-
-/**
- * 샘플 유저 한 명의 상세 전적. 샘플 유저가 아니면 `null`.
- *
- * 대표 유저(SEED-7F3A29)는 손으로 만든 대표 나무를 그대로 돌려줍니다.
- *
- * @param {string} seedId 대소문자·공백은 무시합니다.
- */
-export function getMockTreeFor(seedId) {
-  const id = typeof seedId === "string" ? seedId.trim().toUpperCase() : "";
-  if (!id) return null;
-  if (id === MOCK_TREE.seedId) return getMockTree();
-  return buildUserTree(id);
+function random01(index) {
+  const x = Math.sin(index * 7.31 * 12.9898) * 43758.5453;
+  return x - Math.floor(x);
 }
 
 /** 전역 집계 통계. `GET /api/community/stats` 와 같은 형태. */
@@ -802,11 +448,11 @@ export const MOCK_COMMUNITY_STATS = Object.freeze(buildCommunityStats());
  * 화면의 숫자 의미가 달라지지 않습니다.
  */
 function buildCommunityStats() {
-  const users = COMMUNITY_SEEDS.map((entry) => ({
-    totalSeconds: entry.hours * 3600,
-    days: entry.days,
-    mix: entry.mix,
-  }));
+  // 각자의 샘플 서재에서 셉니다: 랭킹·통계 숫자가 그 사람 서재의 숫자와 같게.
+  const users = COMMUNITY_SEEDS.map((entry) => {
+    const tree = buildUserTree(entry);
+    return { totalSeconds: tree.globalFocusSeconds, days: tree.activeDays, categories: tree.categories };
+  });
 
   const userCount = users.length;
   const totalFocusSeconds = users.reduce((sum, u) => sum + u.totalSeconds, 0);
@@ -814,10 +460,8 @@ function buildCommunityStats() {
   // 카테고리별 전역 점유율
   const byCategory = new Map();
   for (const user of users) {
-    const weightSum = user.mix.reduce((acc, m) => acc + m.weight, 0) || 1;
-    for (const slice of user.mix) {
-      const seconds = (user.totalSeconds * slice.weight) / weightSum;
-      byCategory.set(slice.id, (byCategory.get(slice.id) ?? 0) + seconds);
+    for (const slice of user.categories) {
+      byCategory.set(slice.id, (byCategory.get(slice.id) ?? 0) + slice.focusSeconds);
     }
   }
 
@@ -827,7 +471,7 @@ function buildCommunityStats() {
       return {
         id,
         name: category?.name ?? id,
-        colorHex: category?.colorHex ?? PALETTE.branch,
+        colorHex: category?.colorHex ?? "#7A5230",
         focusSeconds: Math.round(seconds),
         share: totalFocusSeconds > 0 ? (seconds / totalFocusSeconds) * 100 : 0,
       };
@@ -850,7 +494,7 @@ function buildCommunityStats() {
     averageDailySeconds: Math.round(averageDailySeconds),
     medianFocusSeconds: median(users.map((u) => u.totalSeconds)),
     categoryShare,
-    updatedAt: new Date(EXPORT_EPOCH_MS).toISOString(),
+    updatedAt: new Date(NOW_MS).toISOString(),
   };
 }
 
@@ -866,14 +510,10 @@ function median(values) {
 
 /** 피드 사본을 반환 (렌더러가 원본을 변형하지 못하도록) */
 export function getMockCommunityFeed() {
-  return structuredClone
-    ? structuredClone(MOCK_COMMUNITY_FEED)
-    : JSON.parse(JSON.stringify(MOCK_COMMUNITY_FEED));
+  return clone(MOCK_COMMUNITY_FEED);
 }
 
 /** 전역 통계 사본을 반환 */
 export function getMockCommunityStats() {
-  return structuredClone
-    ? structuredClone(MOCK_COMMUNITY_STATS)
-    : JSON.parse(JSON.stringify(MOCK_COMMUNITY_STATS));
+  return clone(MOCK_COMMUNITY_STATS);
 }

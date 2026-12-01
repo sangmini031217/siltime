@@ -4,12 +4,11 @@
  */
 
 import {
-  DOT_TYPE,
-  GROUND_ROW,
   MASTERY_TARGET_SECONDS,
   MILESTONE_STAGES,
   SECONDS_PER_HOUR,
 } from "./config.js";
+import { dayKey, volumesOf } from "./pixelLibrary.js";
 
 /* ──────────────────────────── Formatters ──────────────────────────── */
 
@@ -139,35 +138,24 @@ export function findNextStage(hours) {
  * 요약 스탯 · 카테고리 테이블 · 기록 리스트가 모두 이 결과를 공유합니다.
  */
 export function aggregateTree(tree) {
-  const dots = Array.isArray(tree?.dots) ? tree.dots : [];
+  const sessions = Array.isArray(tree?.sessions) ? tree.sessions : [];
   const declared = Array.isArray(tree?.categories) ? tree.categories : [];
+  const volumes = volumesOf(tree);
 
-  const growthDots = dots.filter(
-    (dot) => dot.type !== DOT_TYPE.WEED && dot.type !== DOT_TYPE.SEED,
-  );
-  const weedDots = dots.filter((dot) => dot.type === DOT_TYPE.WEED);
-  const weedCount = weedDots.reduce(
-    (sum, dot) => sum + Math.max(1, Math.round(toFiniteNumber(dot.count, 1))),
-    0,
-  );
+  const lengths = sessions.map((s) => Math.max(0, toFiniteNumber(s[2])));
+  const sessionFocusTotal = lengths.reduce((sum, value) => sum + value, 0);
+  const maxFocusSeconds = lengths.length > 0 ? Math.max(...lengths) : 0;
+  const avgFocusSeconds = lengths.length > 0 ? sessionFocusTotal / lengths.length : 0;
+  const weedCount = sessions.reduce((sum, s) => sum + Math.max(0, toFiniteNumber(s[5])), 0);
+  const recordDays = new Set(sessions.map((s) => dayKey(s[1]))).size;
 
-  const focusValues = growthDots.map((dot) => Math.max(0, toFiniteNumber(dot.focusSeconds)));
-  const dotFocusTotal = focusValues.reduce((sum, value) => sum + value, 0);
-  const maxFocusSeconds = focusValues.length > 0 ? Math.max(...focusValues) : 0;
-  const avgFocusSeconds = focusValues.length > 0 ? dotFocusTotal / focusValues.length : 0;
-
-  // 나무 높이: 지면(y=31)부터 가장 높은 점까지
-  const topRow = growthDots.length > 0 ? Math.min(...growthDots.map((dot) => dot.y)) : GROUND_ROW;
-  const treeHeight = Math.max(0, GROUND_ROW - topRow);
-
-  // 카테고리별 집계 (선언된 카테고리 기준 + 점 개수 합산)
-  const dotStats = new Map();
-  for (const dot of growthDots) {
-    const key = dot.categoryId ? String(dot.categoryId) : "uncategorized";
-    const entry = dotStats.get(key) ?? { dotCount: 0, dotFocusSeconds: 0 };
-    entry.dotCount += 1;
-    entry.dotFocusSeconds += Math.max(0, toFiniteNumber(dot.focusSeconds));
-    dotStats.set(key, entry);
+  // 분야별 세션 수 (세션의 분야 위치 → categories 배열)
+  const sessionStats = new Map();
+  for (const s of sessions) {
+    const entry = sessionStats.get(s[4]) ?? { count: 0, seconds: 0 };
+    entry.count += 1;
+    entry.seconds += Math.max(0, toFiniteNumber(s[2]));
+    sessionStats.set(s[4], entry);
   }
 
   const categoryTotal = declared.reduce(
@@ -176,39 +164,37 @@ export function aggregateTree(tree) {
   );
 
   const categories = declared
-    .map((category) => {
-      const id = String(category.id);
-      const stats = dotStats.get(id) ?? { dotCount: 0, dotFocusSeconds: 0 };
+    .map((category, index) => {
+      const stats = sessionStats.get(index) ?? { count: 0, seconds: 0 };
       const focusSeconds = Math.max(0, toFiniteNumber(category.focusSeconds));
       return {
-        id,
+        id: String(category.id),
         name: String(category.name ?? "미분류"),
         colorHex: normalizeHex(category.colorHex),
-        /** 카테고리 누적 집중 시간 (앱이 집계한 값) */
+        /** 분야 누적 집중 시간 (앱이 집계한 값) */
         focusSeconds,
-        dotCount: stats.dotCount,
-        /** 이 카테고리에 속한 점들의 집중 시간 합 */
-        dotFocusSeconds: stats.dotFocusSeconds,
-        /** 점 1개당 평균 집중 시간 */
-        avgDotFocusSeconds: stats.dotCount > 0 ? stats.dotFocusSeconds / stats.dotCount : 0,
+        sessionCount: stats.count,
+        /** 세션 한 번의 평균 길이 */
+        avgSessionSeconds: stats.count > 0 ? stats.seconds / stats.count : 0,
         share: categoryTotal > 0 ? (focusSeconds / categoryTotal) * 100 : 0,
       };
     })
     .sort((a, b) => b.focusSeconds - a.focusSeconds);
 
+  const current = volumes[volumes.length - 1];
   return {
-    dots,
-    growthDots,
-    weedDots,
+    sessions,
+    volumes,
+    volumeCount: volumes.length,
+    currentVolume: current ?? null,
     weedCount,
-    dotCount: growthDots.length,
-    dotFocusTotal,
+    recordDays,
     maxFocusSeconds,
     avgFocusSeconds,
-    treeHeight,
     categoryTotal,
     categories,
-    sessionCount: Math.max(0, toFiniteNumber(tree?.sessionCount)),
+    sessionCount: Math.max(sessions.length, toFiniteNumber(tree?.sessionCount)),
+    activeDays: Math.max(recordDays, toFiniteNumber(tree?.activeDays)),
     longestStreakDays: Math.max(0, toFiniteNumber(tree?.longestStreakDays)),
   };
 }
@@ -221,14 +207,12 @@ export class StatsRenderer {
    */
   constructor(elements) {
     this.el = elements;
-    this.#buildMilestoneTrack();
   }
 
   /** 트리 전체를 반영 */
   render(tree) {
     const summary = aggregateTree(tree);
     this.renderMastery(tree.globalFocusSeconds);
-    this.renderMilestone(tree.globalFocusSeconds, tree.milestone?.stageId ?? null);
     this.renderBreakdown(tree.categories);
     this.renderSummary(tree, summary);
     this.renderCategoryTable(summary);
@@ -236,9 +220,8 @@ export class StatsRenderer {
 
   /** 비어 있는 상태 */
   clear() {
-    const empty = aggregateTree({ dots: [], categories: [] });
+    const empty = aggregateTree({ sessions: [], categories: [] });
     this.renderMastery(0);
-    this.renderMilestone(0, "seed");
     this.renderBreakdown([]);
     this.renderSummary({ globalFocusSeconds: 0 }, empty);
     this.renderCategoryTable(empty);
@@ -248,20 +231,15 @@ export class StatsRenderer {
   renderSummary(tree, summary = aggregateTree(tree)) {
     if (!this.el.summaryGrid) return;
 
-    const nextStage = findNextStage(toHours(tree.globalFocusSeconds));
-    const remainingToNext = nextStage
-      ? formatHours(nextStage.minHours * SECONDS_PER_HOUR - toFiniteNumber(tree.globalFocusSeconds))
-      : "달성 완료";
-
     const cells = [
-      { label: "기록된 점", value: formatCount(summary.dotCount, "개") },
+      { label: "꽂힌 책", value: formatCount(summary.volumeCount, "권") },
       { label: "누적 세션", value: formatCount(summary.sessionCount, "회") },
-      { label: "평균 집중", value: formatDuration(summary.avgFocusSeconds) },
-      { label: "최고 집중", value: formatDuration(summary.maxFocusSeconds) },
-      { label: "나무 높이", value: formatCount(summary.treeHeight, "칸") },
+      { label: "평균 집중", value: summary.sessions.length ? formatDuration(summary.avgFocusSeconds) : "—" },
+      { label: "최고 집중", value: summary.sessions.length ? formatDuration(summary.maxFocusSeconds) : "—" },
+      { label: "기록한 날", value: formatCount(summary.activeDays, "일") },
       { label: "최장 연속", value: formatCount(summary.longestStreakDays, "일") },
-      { label: "잡초", value: formatCount(summary.weedCount, "개") },
-      { label: `다음 단계까지`, value: remainingToNext },
+      { label: "잉크 얼룩", value: summary.sessions.length ? formatCount(summary.weedCount, "개") : "—" },
+      { label: "지금 권", value: summary.currentVolume ? `${summary.currentVolume.index}권 ${Math.floor(summary.currentVolume.progress * 100)}%` : "—" },
     ];
 
     const fragment = document.createDocumentFragment();
@@ -295,7 +273,7 @@ export class StatsRenderer {
       const cell = document.createElement("td");
       cell.colSpan = 5;
       cell.className = "data-table__empty";
-      cell.textContent = "표시할 카테고리가 없습니다";
+      cell.textContent = "표시할 카테고리가 없어요";
       row.append(cell);
       this.el.categoryTableBody.append(row);
       return;
@@ -324,7 +302,7 @@ export class StatsRenderer {
 
       const countCell = document.createElement("td");
       countCell.className = "data-table__num";
-      countCell.textContent = formatCount(category.dotCount, "개");
+      countCell.textContent = category.sessionCount > 0 ? formatCount(category.sessionCount, "회") : "—";
 
       const totalCell = document.createElement("td");
       totalCell.className = "data-table__num";
@@ -333,7 +311,7 @@ export class StatsRenderer {
       const avgCell = document.createElement("td");
       avgCell.className = "data-table__num";
       avgCell.textContent =
-        category.dotCount > 0 ? formatDuration(category.avgDotFocusSeconds) : "—";
+        category.sessionCount > 0 ? formatDuration(category.avgSessionSeconds) : "—";
 
       // 비중 (막대 + %)
       const shareCell = document.createElement("td");
@@ -376,22 +354,6 @@ export class StatsRenderer {
     );
   }
 
-  /* ── 성장 단계 ──────────────────────────────────────────────────────── */
-  renderMilestone(globalFocusSeconds, stageId = null) {
-    const hours = toHours(globalFocusSeconds);
-    const { stage, index, total } = resolveMilestone(hours, stageId);
-
-    this.el.phaseLabel.textContent = stage.label;
-    this.el.phaseDesc.textContent = stage.desc;
-    this.el.phasePill.setAttribute("title", `${index + 1} / ${total} 단계`);
-
-    const steps = this.el.milestoneTrack.children;
-    for (let i = 0; i < steps.length; i += 1) {
-      steps[i].classList.toggle("is-reached", i <= index);
-      steps[i].classList.toggle("is-current", i === index);
-    }
-  }
-
   /* ── 카테고리 분포 ──────────────────────────────────────────────────── */
   renderBreakdown(categories) {
     const list = Array.isArray(categories) ? categories.slice() : [];
@@ -414,7 +376,7 @@ export class StatsRenderer {
     if (total === 0) {
       const empty = document.createElement("li");
       empty.className = "chip chip--empty";
-      empty.textContent = "기록된 카테고리가 없습니다";
+      empty.textContent = "기록한 카테고리가 없어요";
       this.el.chipList.append(empty);
       return;
     }
@@ -453,18 +415,6 @@ export class StatsRenderer {
     applyWidths(this.el.stackBar, pendingWidths);
   }
 
-  /* ── private ────────────────────────────────────────────────────────── */
-  #buildMilestoneTrack() {
-    const fragment = document.createDocumentFragment();
-    MILESTONE_STAGES.forEach((stage, i) => {
-      const step = document.createElement("li");
-      step.className = "milestone-track__step";
-      step.title = `${stage.label} · ${numberFormat.format(stage.minHours)}시간`;
-      if (i === 0) step.classList.add("is-reached", "is-current");
-      fragment.append(step);
-    });
-    this.el.milestoneTrack.replaceChildren(fragment);
-  }
 }
 
 /**

@@ -166,7 +166,7 @@ export function renderFieldMastery(elements, categories) {
   if (rows.length === 0) {
     const empty = document.createElement("li");
     empty.className = "field-mastery__empty";
-    empty.textContent = "기록된 분야가 없습니다";
+    empty.textContent = "기록한 분야가 없어요";
     list.append(empty);
     return;
   }

@@ -1,35 +1,40 @@
 /**
  * app.js — 엔트리 포인트
  *
- * Cloudflare Worker 조회 → 실패 시 mockData 폴백 → DOM/캔버스/통계 갱신.
- * 사이드바 내비, 내 라이브러리(최근 검색·즐겨찾기), 하단 Now Bar 를 함께 오케스트레이션합니다.
+ * 첫 화면 "모두의 서고"(사람마다 책 한 권) → Seed ID 로 한 사람의 서재를 엽니다.
+ * Cloudflare Worker 조회 → 실패 시 mockData(샘플 서재) 폴백 → 책장·통계·기록 갱신.
  */
 
 import {
   API_ENDPOINTS,
-  COLS,
   CONNECTION_LABEL,
   CONNECTION_STATE,
   DEFAULT_TAB_ID,
   REQUEST_TIMEOUT_MS,
-  ROWS,
   STORAGE_KEY_LAST_SEED,
-  STORAGE_KEY_THEME,
   TABS,
-  THEME,
-  THEME_COLOR,
 } from "./config.js";
 import { AnalyticsRenderer } from "./analytics.js";
-import { fetchCommunityFeed, fetchCommunityStats } from "./api.js";
-import { CanvasRenderer } from "./canvasRenderer.js";
+import { claimLinkPair, fetchCommunityFeed, fetchCommunityStats, openLinkPair, redeemLinkCode, revokeOwnKey } from "./api.js";
+import { runPairing } from "./qrLink.js";
+import { BookReader } from "./bookReader.js";
+import { MAX_CHARS, Studio, TRIAL_KEY } from "./studio.js";
+import { entryView, trialStep, firstScreen } from "./entry.js";
+import { findUsers } from "./search.js";
+import { rankPool, rankRows, renderRankBoard } from "./rankBoard.js";
+import { recentSessions, renderMatches } from "./matchList.js";
+import { clearLink, isDevHost, readDev, readLink, saveDev, saveLink } from "./bookWriting.js";
 import { GalleryRenderer } from "./gallery.js";
 import { renderFieldMastery } from "./fieldMastery.js";
 import { exportRecordsCsv, exportWorkbook } from "./dataExport.js";
 import { exportReportImage, exportReportPdf } from "./reportExport.js";
-import { DotField } from "./dotField.js";
-import { rankUsers } from "./forestShape.js";
-import { buildImportLink, buildShareCode } from "./shareTree.js";
-import { DotEditor, EDITOR_PALETTE } from "./dotEditor.js";
+import { dayKey, volumesOf } from "./pixelLibrary.js";
+import { renderCoverHall } from "./hallView.js";
+import { createCoverStore } from "./coverStore.js";
+import { coverCaption, coverInfo } from "./coverRules.js";
+import { coverElement } from "./coverView.js";
+import { CoverInkDialog } from "./coverInk.js";
+import { TIMER_KEY, loadJSON, removeKey } from "./webTimer.js";
 import {
   getMockCommunityFeed,
   getMockCommunityStats,
@@ -71,14 +76,23 @@ const dom = {
   owner: $("tree-owner"),
   seedLabel: $("tree-seed"),
   heroHours: $("hero-hours"),
-  heroDots: $("hero-dots"),
+  heroVolumes: $("hero-volumes"),
   heroSessions: $("hero-sessions"),
+  heroDays: $("hero-days"),
+
+  // 책장
+  shelfHost: $("shelf-host"),
+  shelfCount: $("shelf-count"),
+  coverInfo: $("cover-info"),
+  coverVolumes: $("cover-volumes"),
+  shelfNote: $("shelf-note"),
   pinButton: $("pin-button"),
   exportMenu: $("export-menu"),
   exportMenuButton: $("export-menu-button"),
   exportMenuLabel: $("export-menu-label"),
   exportMenuList: $("export-menu-list"),
   copyLinkButton: $("copy-link-button"),
+  studioButton: $("studio-button"),
   refreshButton: $("refresh-button"),
   lastUpdated: $("last-updated"),
 
@@ -102,57 +116,23 @@ const dom = {
 
   // 랜딩 (첫 화면)
   landingForm: $("landing-form"),
+  landingPicks: $("landing-picks"),
   landingInput: $("landing-input"),
-  landingTheme: $("landing-theme"),
   landingDemo: $("landing-demo"),
+  landingLink: $("landing-link"),
+  landingUnlink: $("landing-unlink"),
   landingStats: $("landing-stats"),
+  landingError: $("landing-error"),
   landingRecentSection: $("landing-recent-section"),
   landingRecent: $("landing-recent"),
 
-  // 집중의 숲
-  forestEmpty: $("forest-empty"),
-  forestStatus: $("forest-status"),
-  forestSampleToggle: $("forest-sample-toggle"),
-  forestListWrap: $("forest-list-wrap"),
-  forestList: $("forest-list"),
-
-  // 테마
-  themeToggle: $("theme-toggle"),
-  importButton: $("import-button"),
-
-  // 도트 그리기 에디터
-  drawButton: $("draw-button"),
-  landingDraw: $("landing-draw"),
-  editorOverlay: $("editor-overlay"),
-  editorClose: $("editor-close"),
-  editorFrame: $("editor-frame"),
-  editorCanvas: $("editor-canvas"),
-  editorReadout: $("editor-readout"),
-  editorCount: $("editor-count"),
-  editorPalette: $("editor-palette"),
-  editorName: $("editor-name"),
-  editorClear: $("editor-clear"),
-  editorWarn: $("editor-warn"),
-  editorImport: $("editor-import"),
-  editorCopy: $("editor-copy"),
-  editorCode: $("editor-code"),
-  themeColorMeta: $("theme-color-meta"),
-
-  // 캔버스 (기록 클릭 시 스크롤 대상)
-  canvasFrame: $("canvas-frame"),
-  canvasGridLabel: $("canvas-grid-label"),
+  // 모두의 서고
+  hallBody: $("hall-body"),
+  hallEmpty: $("hall-empty"),
+  hallStatus: $("hall-status"),
+  hallSampleToggle: $("hall-sample-toggle"),
+  tip: $("shelf-tip"),
 };
-
-const canvasRenderer = new CanvasRenderer({
-  canvas: $("tree-canvas"),
-  stage: $("canvas-stage"),
-  frame: $("canvas-frame"),
-  rulerX: $("ruler-x"),
-  rulerY: $("ruler-y"),
-  inspector: $("inspector"),
-  readout: $("coord-readout"),
-  countLabel: $("canvas-dot-count"),
-});
 
 const statsRenderer = new StatsRenderer({
   masteryPercent: $("mastery-percent"),
@@ -160,10 +140,6 @@ const statsRenderer = new StatsRenderer({
   masteryHours: $("mastery-hours"),
   masteryRemaining: $("mastery-remaining"),
   masteryProgress: $("mastery-progress"),
-  phasePill: $("phase-pill"),
-  phaseLabel: $("phase-label"),
-  phaseDesc: $("phase-desc"),
-  milestoneTrack: $("milestone-track"),
   breakdownTotal: $("breakdown-total"),
   stackBar: $("stack-bar"),
   chipList: $("chip-list"),
@@ -180,26 +156,28 @@ const fieldMasteryEls = {
 const recordsRenderer = new RecordsRenderer({
   list: $("records-list"),
   countLabel: $("records-count"),
-  filterBar: $("records-filter"),
-  sortSelect: $("records-sort"),
   moreButton: $("records-more"),
+  heatmap: $("records-heatmap"),
   previewList: $("recent-list"),
-  previewLimit: 5,
-  onSelect: (record) => focusRecordOnCanvas(record),
+  onOpenDay: (day, button) => openDay(day, button),
 });
 
+/** 표지: 샘플은 들고 있는 트리, 실제는 서버. 받은 표지는 다시 그려도 남습니다. */
+const fetchCoverTree = async (seedId) => getMockTreeFor(seedId) ?? fetchTree(seedId);
+// 서고와 모두의 서재는 따로 둡니다(다시 그릴 때 disconnect 하는 쪽이 다름). 받은 표지·진행 중 요청은 나눠, 같은 사람을 두 번 받지 않습니다.
+const sharedCovers = { cache: new Map(), pending: new Map() };
+const hallCovers = createCoverStore({ fetchTree: fetchCoverTree, shared: sharedCovers });
+const galleryCovers = createCoverStore({ fetchTree: fetchCoverTree, shared: sharedCovers });
+const rankCovers = createCoverStore({ fetchTree: fetchCoverTree, shared: sharedCovers }); // 첫 화면 순위표의 작은 표지(서고와 따로 놓아 서로 disconnect 하지 않게)
+
 const galleryRenderer = new GalleryRenderer({
+  coverStore: galleryCovers,
   grid: $("gallery-grid"),
   sortBar: $("gallery-sort"),
   countLabel: $("gallery-count"),
   moreButton: $("gallery-more"),
   statusLabel: $("gallery-status"),
   onOpenSeed: (seedId) => openSeedFromCommunity(seedId),
-  onImportTree: (user) =>
-    importTreeToApp({ name: user.nickname ?? user.seedId, dots: user.dots }, (message) => {
-      const label = $("gallery-status");
-      if (label) label.textContent = message;
-    }),
 });
 
 const analyticsRenderer = new AnalyticsRenderer({
@@ -216,18 +194,17 @@ const analyticsRenderer = new AnalyticsRenderer({
   onOpenSeed: (seedId) => openSeedFromCommunity(seedId),
 });
 
-/**
- * 첫 화면 전체를 덮는 도트 격자. 배경 격자, "SilTime" 로고, 도트 나무가 같은 칸 크기로 그려지고,
- * 나무의 점 하나는 사용자 한 명입니다. 누르면 그 사람의 전적으로 갑니다.
- */
-const forest = new DotField({
-  landing: $("landing"),
-  canvas: $("dotfield"),
-  wordSlot: $("dotword-slot"),
-  treeSlot: $("forest-stage"),
-  tip: $("forest-tip"),
-  empty: $("forest-empty"),
-  onSelect: (user) => openForestUser(user),
+const bookReader = new BookReader({
+  dialog: $("reader"),
+  title: $("reader-title"),
+  range: $("reader-range"),
+  spread: $("reader-spread"),
+  prev: $("reader-prev"),
+  next: $("reader-next"),
+  pos: $("reader-pos"),
+  close: $("reader-close"),
+  lock: $("reader-lock"),
+  status: $("reader-status"),
 });
 
 const searchHistory = new SearchHistory();
@@ -239,27 +216,30 @@ const state = {
   demoMode: false,
   inFlight: null,
   tree: null,
+  /** 지금 서재의 권들 (`volumesOf`) */
+  volumes: [],
   seedId: "",
   loadedAt: null,
   exporting: false,
 
-  /** 첫 화면 숲 데이터 */
-  forest: {
+  /** 첫 화면 서고(모두의 표지·이번 주 베스트) 데이터 */
+  hall: {
     users: [],
     stats: null,
     source: null, // "live" | "mock"
-    sample: false, // 샘플 숲 미리보기 중인지
+    sample: false, // 샘플 서고 미리보기 중인지
     loadedAt: 0,
     loading: false,
   },
   activeTab: DEFAULT_TAB_ID,
-  theme: THEME.DARK,
 
   /** 커뮤니티 피드/통계를 한 번만 불러오기 위한 캐시 */
   community: {
     users: [],
     stats: null,
     source: null,
+    /** 불러온 쪽 "sample" | "live". 샘플 모드와 실제 모드의 피드가 섞이지 않게 바뀌면 다시 불러옵니다. */
+    mode: null,
     loading: false,
     loaded: false,
   },
@@ -286,7 +266,9 @@ async function fetchTree(seedId) {
     });
 
     if (!response.ok) {
-      throw new Error(`HTTP ${response.status} ${response.statusText}`.trim());
+      const error = new Error(`HTTP ${response.status}`);
+      error.status = response.status;
+      throw error;
     }
     return await response.json();
   } finally {
@@ -313,19 +295,28 @@ function normalizeTree(raw, fallbackSeedId = "") {
     }),
   );
 
-  const dots = (Array.isArray(payload.dots) ? payload.dots : [])
-    .map((dot, index) => ({
-      id: String(dot?.id ?? `dot-${index}`),
-      x: Math.round(toFiniteNumber(dot?.x, -1)),
-      y: Math.round(toFiniteNumber(dot?.y, -1)),
-      type: String(dot?.type ?? "branch"),
-      categoryId: dot?.categoryId != null ? String(dot.categoryId) : null,
-      colorHex: typeof dot?.colorHex === "string" ? dot.colorHex : null,
-      count: Math.max(1, Math.round(toFiniteNumber(dot?.count, 1))),
-      focusSeconds: Math.max(0, toFiniteNumber(dot?.focusSeconds)),
-      createdAt: typeof dot?.createdAt === "string" ? dot.createdAt : null,
-    }))
-    .filter((dot) => dot.x >= 0 && dot.y >= 0 && dot.x < COLS && dot.y < ROWS);
+  const companions = (Array.isArray(payload.companions) ? payload.companions : [])
+    .slice(0, 100)
+    .map((c) => ({
+      seedId: String(c?.seedId ?? ""),
+      nickname: typeof c?.nickname === "string" ? c.nickname.slice(0, 30) : "",
+    }));
+
+  // 세션 한 건 = [시작, 끝, 초, 성장 초, 분야 위치, 얼룩, 권]. 형식이 틀린 줄은 버립니다.
+  const sessions = (Array.isArray(payload.sessions) ? payload.sessions : [])
+    .filter((row) => Array.isArray(row) && row.length >= 7 && row.slice(0, 7).every(Number.isFinite))
+    .map((row) => {
+      const base = row.slice(0, 7).map((v) => Math.round(v));
+      // 8번째 값 = companions 위치. 범위 밖이면 버립니다.
+      return Number.isInteger(row[7]) && row[7] >= 0 && row[7] < companions.length ? [...base, row[7]] : base;
+    })
+    .sort((a, b) => a[1] - b[1]);
+  const volumes = (Array.isArray(payload.volumes) ? payload.volumes : []).slice(0, 60).map((v) => ({
+    hex: typeof v?.hex === "string" ? normalizeHex(v.hex) : null,
+    progress: Math.min(Math.max(toFiniteNumber(v?.progress, 1), 0), 1),
+    start: toFiniteNumber(v?.start, 0) || null,
+    end: toFiniteNumber(v?.end, 0) || null,
+  }));
 
   const categoryTotal = categories.reduce((sum, c) => sum + c.focusSeconds, 0);
   const globalFocusSeconds = Math.max(
@@ -336,22 +327,20 @@ function normalizeTree(raw, fallbackSeedId = "") {
   return {
     schemaVersion: String(payload.schemaVersion ?? "unknown"),
     seedId: String(payload.seedId ?? fallbackSeedId ?? "—"),
-    ownerNickname: String(payload.ownerNickname ?? "익명 사용자"),
+    ownerNickname: String(payload.ownerNickname ?? payload.nickname ?? "익명 사용자"),
     exportedAt: typeof payload.exportedAt === "string" ? payload.exportedAt : null,
-    grid: {
-      cols: Math.round(toFiniteNumber(payload.grid?.cols, COLS)),
-      rows: Math.round(toFiniteNumber(payload.grid?.rows, ROWS)),
-    },
-    seed: {
-      x: Math.round(toFiniteNumber(payload.seed?.x, Math.floor(COLS / 2))),
-      y: Math.round(toFiniteNumber(payload.seed?.y, ROWS - 1)),
-    },
     globalFocusSeconds,
     sessionCount: Math.max(0, toFiniteNumber(payload.sessionCount)),
+    activeDays: Math.max(0, toFiniteNumber(payload.activeDays)),
     longestStreakDays: Math.max(0, toFiniteNumber(payload.longestStreakDays)),
-    milestone: { stageId: payload.milestone?.stageId ?? null },
     categories,
-    dots,
+    sessions,
+    companions,
+    volumes,
+    // 표지: 형식 검사·보정은 coverInfo 가 합니다.
+    cover: typeof payload.cover === "string" ? payload.cover : null,
+    coverStage: payload.coverStage,
+    bonusDots: payload.bonusDots,
   };
 }
 
@@ -366,6 +355,7 @@ function setConnection(nextState, detail = "") {
 
 function renderTree(tree) {
   state.tree = tree;
+  document.body.classList.add("has-tree");
   state.seedId = normalizeSeedId(tree.seedId);
   state.loadedAt = new Date().toISOString();
 
@@ -377,25 +367,31 @@ function renderTree(tree) {
   dom.owner.textContent = tree.ownerNickname;
   dom.seedLabel.textContent = tree.seedId;
   dom.heroHours.textContent = formatHours(tree.globalFocusSeconds);
-  dom.heroDots.textContent = `${formatCount(summary.dotCount, "개")}의 점`;
-  dom.heroSessions.textContent = `${formatCount(summary.sessionCount, "회")} 세션`;
+  dom.heroSessions.textContent = formatCount(summary.sessionCount, "회");
+  dom.heroDays.textContent = formatCount(summary.activeDays, "일");
+  renderShelf(tree);
 
   dom.summaryTotal.textContent = formatHours(tree.globalFocusSeconds);
   dom.categoryTotal.textContent = formatHours(tree.globalFocusSeconds);
 
-  canvasRenderer.setTree(tree);
   recordsRenderer.setTree(tree);
+  renderMatches(document.getElementById("matches"), recentSessions(tree));
+  renderOwnerRank();
 
   // 백분위·비교 그래프는 "지금 보고 있는 유저"를 기준으로 그립니다.
   analyticsRenderer.setCurrentTree(tree);
 
   syncPinButton();
   syncExportButtons();
+  syncStudioButton();
   updateLastUpdatedLabel();
+  // 모두의 서재·랭킹 탭을 보던 중 샘플↔실제가 바뀌었으면 그 모드의 피드로 다시 그립니다.
+  if (state.activeTab === "gallery" || state.activeTab === "ranking") loadCommunity();
 }
 
 function renderEmpty() {
   state.tree = null;
+  document.body.classList.remove("has-tree");
   state.seedId = "";
   state.loadedAt = null;
 
@@ -405,18 +401,25 @@ function renderEmpty() {
   dom.owner.textContent = "데이터 없음";
   dom.seedLabel.textContent = "—";
   dom.heroHours.textContent = "0시간";
-  dom.heroDots.textContent = "0개의 점";
-  dom.heroSessions.textContent = "0회 세션";
+  dom.heroVolumes.textContent = "0";
+  dom.heroSessions.textContent = "0회";
+  dom.heroDays.textContent = "0일";
+  state.volumes = [];
+  dom.shelfHost.replaceChildren();
+  dom.shelfCount.textContent = "칠한 칸 0";
+  dom.coverInfo.textContent = "";
+  dom.coverVolumes.replaceChildren();
+  dom.shelfNote.textContent = "";
 
   dom.summaryTotal.textContent = "0시간";
   dom.categoryTotal.textContent = "0시간";
 
-  canvasRenderer.clear();
   recordsRenderer.clear();
   analyticsRenderer.setCurrentTree(null);
 
   syncPinButton();
   syncExportButtons();
+  syncStudioButton();
   updateLastUpdatedLabel();
 }
 
@@ -430,7 +433,7 @@ function setBusy(busy) {
 /** "3분 전 갱신" 표시. 30초 간격으로 자동 갱신됩니다. */
 function updateLastUpdatedLabel() {
   if (!state.loadedAt) {
-    dom.lastUpdated.textContent = "아직 조회하지 않았습니다";
+    dom.lastUpdated.textContent = "아직 불러오지 않았어요";
     return;
   }
   const relative = formatRelativeTime(state.loadedAt);
@@ -440,62 +443,460 @@ function updateLastUpdatedLabel() {
   dom.lastUpdated.textContent = `${relative} 갱신${exported}`;
 }
 
-/* ─────────────────────────── 테마 (밤/낮) ─────────────────────────── */
+/* ─────────────────────────── 책장 · 책 펼치기 ─────────────────────────── */
 
-const darkMediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
+const rangeFormat = new Intl.DateTimeFormat("ko-KR", { year: "numeric", month: "long", day: "numeric" });
 
-/** 저장값 우선, 없으면 시스템 설정을 따릅니다. */
-function resolveInitialTheme() {
-  const stored = readStoredTheme();
-  if (stored) return stored;
-  return darkMediaQuery.matches ? THEME.DARK : THEME.LIGHT;
+/** 서재 주인의 큰 표지. 표지를 누르면 마지막 권, 아래 권 버튼으로 지난 권을 펼칩니다. */
+function renderShelf(tree) {
+  const volumes = volumesOf(tree);
+  state.volumes = volumes;
+  const info = coverInfo(tree);
+  const filled = formatCount(info.filled.size);
+  const last = volumes.at(-1);
+
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "cover-open";
+  button.append(coverElement({ info, size: "large", label: `${tree.ownerNickname}의 표지, 칠한 칸 ${filled}` }));
+  if (last) {
+    button.setAttribute("aria-label", `표지. ${bookLabel(last)}`);
+    button.addEventListener("click", () => openVolume(last, null, button));
+  } else button.disabled = true;
+  dom.shelfHost.replaceChildren(button);
+
+  dom.coverVolumes.replaceChildren(
+    ...volumes.map((volume) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "cover-volumes__btn";
+      b.textContent = `${volume.index}권`;
+      b.setAttribute("aria-label", bookLabel(volume));
+      b.addEventListener("click", () => openVolume(volume, null, b));
+      return b;
+    }),
+  );
+  dom.shelfCount.textContent = `칠한 칸 ${filled}`;
+  dom.heroVolumes.textContent = filled;
+  dom.coverInfo.textContent = coverCaption(info);
+  dom.shelfNote.textContent = last?.sessions?.length ? "" : "이 서재는 아직 날짜별 기록을 올리지 않았어요.";
+}
+
+function bookLabel(volume) {
+  const range =
+    volume.sessions?.length
+      ? `, ${rangeFormat.format(volume.sessions[0][0] * 1000)}부터`
+      : "";
+  const status = volume.progress < 1 ? ` 쓰는 중 ${Math.floor(volume.progress * 100)}%` : "";
+  return `${volume.index}권${status}${range}. 펼치기`;
+}
+
+/** 기록 목록에서 날짜를 눌렀을 때: 그 날이 든 권을 그 날짜로 펼칩니다. */
+function openDay(day, opener) {
+  const volume = state.volumes.find((v) => v.sessions?.some((s) => dayKey(s[1]) === day));
+  if (volume) openVolume(volume, day, opener);
+}
+
+/** 책 펼치기. 쓰는 중인 권(진행 < 100% 인 마지막 권)만 오늘 면을 쓸 수 있습니다. */
+function openVolume(volume, day, opener) {
+  const last = state.volumes.at(-1);
+  bookReader.open(state.tree, volume, day, opener, {
+    seedId: state.seedId,
+    demo: state.demoMode,
+    writing: volume === last && volume.progress < 1,
+  });
+}
+
+/* ─────────────────────────── 내 서재 연결 ─────────────────────────── */
+
+const linkDialog = $("link-dialog");
+const linkInput = $("link-code");
+const linkError = $("link-error");
+
+/** 연결돼 있으면 "내 서재 열기"/"연결 끊기", 아니면 "내 서재 연결". */
+function renderLinkButtons() {
+  const link = readLink();
+  dom.landingLink.textContent = link ? "내 서재 열기" : "내 서재 연결";
+  dom.landingUnlink.hidden = !link;
+  syncStudioButton();
+}
+
+/* ─────────────────────────── 내 서재 · 쓰기 · 화면 이동 ─────────────────────────── */
+
+const studioEl = $("studio");
+const studio = new Studio(studioEl);
+const studioSide = $("studio-side");
+const studioBar = document.querySelector(".studio__bar");
+const timerChip = document.querySelector(".timer-chip");
+const headerActions = document.querySelector(".site-header__actions");
+const themeButton = $("theme-toggle");
+const themeHome = { parent: themeButton.parentNode, next: themeButton.nextSibling };
+const studioBody = studioSide.parentNode;
+// 연결 끊기(와 개발자 모드 끄기)는 작업 공간 목차 아래에 둡니다. 첫 화면은 검색·순위만.
+$("studio-side-foot").prepend(dom.landingUnlink);
+studioSide.addEventListener("click", (event) => {
+  const view = event.target.closest("[data-go]")?.dataset.go;
+  if (view) go(view);
+});
+const reportEl = document.querySelector(".report");
+const reportAside = document.querySelector(".report__aside");
+const trialAside = $("studio-trial");
+const trialDialog = $("trial-dialog");
+/** 연 쓰기: entryView 의 "home" | "sample-home"(내 서재 맨 위 편집기) | "trial"(쓰기 화면 전체), 내 서재를 받는 중이면 "loading", 닫혀 있으면 null */
+let writerMode = null;
+const inHome = () => writerMode === "home" || writerMode === "sample-home";
+
+/** 지금 [내 서재]를 누르면 열 화면. 실제 연결이 개발자 모드보다 우선합니다. */
+function homeModeNow() {
+  const link = readLink();
+  return entryView({ hasLink: Boolean(link), seedParam: null, dev: devOn() && !link });
+}
+
+/** 지금 연 서재가 내 것인지: 연결한 내 seed, 또는 개발자 모드의 대표 샘플. 다른 사람 서재에는 편집기를 두지 않습니다. */
+function isMine() {
+  const link = readLink();
+  if (link) return !state.demoMode && state.seedId === normalizeSeedId(link.seedId);
+  return devOn() && state.demoMode && state.seedId === normalizeSeedId(getMockTree().seedId);
 }
 
 /**
- * 테마를 적용합니다.
- * @param {"dark"|"light"} theme
- * @param {boolean} persist 사용자가 직접 바꾼 경우에만 저장
+ * 쓰기 화면 하나를 옮겨 답니다(Studio 는 하나). "home": 서재 맨 위(장·면 목록은 왼쪽 칸),
+ * "page": 위 막대 아래 전체(체험), null: 제자리로.
  */
-function applyTheme(theme, persist = false) {
-  const next = theme === THEME.LIGHT ? THEME.LIGHT : THEME.DARK;
-  state.theme = next;
-
-  document.documentElement.dataset.theme = next;
-  dom.themeColorMeta?.setAttribute("content", THEME_COLOR[next]);
-
-  const label = next === THEME.DARK ? "낮 모드로 전환" : "밤 모드로 전환";
-  dom.themeToggle.setAttribute("aria-label", label);
-  dom.themeToggle.title = label;
-
-  if (persist) saveTheme(next);
-
-  // 캔버스는 렌더 시점의 CSS 변수를 읽으므로 다시 그려야 합니다.
-  canvasRenderer.render();
-  forest.invalidate();
+function placeStudio(where) {
+  const body = document.body.classList;
+  // 2026-11-30: 내 서재·체험 모두 노션 같은 전체 화면 작업 공간(위 막대·첫 화면·서재는 CSS 가 숨김).
+  // 예전 "서재 맨 위 편집기"(is-home) 배치는 쓰지 않고, 둘 다 화면 전체 쓰기(is-studio)로 엽니다.
+  body.remove("is-home");
+  body.toggle("is-studio", where != null);
+  body.toggle("is-workspace", where != null);
+  dom.tip.before(studioEl);
+  studioBody.prepend(studioSide);
+  // 타이머 칩은 위 막대가 숨는 동안 종이 오른쪽 위(쓰기 막대)로 옮겨 답니다(요소는 그대로라 studio 가 계속 채움).
+  if (where != null) studioBar.append(timerChip); else headerActions.before(timerChip);
+  // 테마 단추도 작업 공간에서는 목차 맨 아래(노션의 사이드바 아래 줄)로
+  if (where != null) $("studio-side-foot").append(themeButton); else themeHome.parent.insertBefore(themeButton, themeHome.next);
+  paintWorkspaceHead(where);
+  placeStrip();
+  trialAside.hidden = where !== "page";
+  studioEl.classList.toggle("is-trial", where === "page");
+  syncStudioButton();
+  syncNav();
 }
 
-function toggleTheme() {
-  applyTheme(state.theme === THEME.DARK ? THEME.LIGHT : THEME.DARK, true);
+/** 작업 공간 목차 머리: 작은 표지 + "○○의 책". 체험이면 "체험 책". */
+function paintWorkspaceHead(where) {
+  const name = document.getElementById("ws-name");
+  const cover = document.getElementById("ws-cover");
+  if (!name || !cover || where == null) return;
+  const tree = where === "home" ? state.tree : null;
+  name.textContent = tree ? `${tree.ownerNickname}의 책${state.demoMode ? " (샘플)" : ""}` : where === "page" ? "체험 책" : "내 책";
+  cover.replaceChildren(coverElement({ info: tree ? coverInfo(tree) : null, size: "small", label: "내 책 표지" }));
+  // 노션의 페이지 아이콘 자리: 큰 제목 위에 내 표지
+  document.getElementById("ws-page-icon")?.replaceChildren(coverElement({ info: tree ? coverInfo(tree) : null, size: "small", label: "내 책 표지" }));
+  document.getElementById("ink-open").hidden = !tree; // 칠하기는 내 서재(샘플 포함)에서만, 체험 쓰기에는 없음
 }
 
-function readStoredTheme() {
-  try {
-    const value = localStorage.getItem(STORAGE_KEY_THEME);
-    return value === THEME.LIGHT || value === THEME.DARK ? value : null;
-  } catch {
-    return null;
+/* 표지 칠하기: 칠하면 지금 보는 내 서재의 표지·칠한 칸 수를 바로 바꿉니다(서버도 저장된 표지에 바로 칠함). */
+const coverInk = new CoverInkDialog(document.getElementById("ink-dialog"), {
+  onPainted(ink) {
+    if (!state.tree) return;
+    state.tree = { ...state.tree, coverInk: ink };
+    renderShelf(state.tree);
+    paintWorkspaceHead("home");
+  },
+});
+document.getElementById("ink-open").addEventListener("click", () => {
+  if (state.tree) coverInk.open({ tree: state.tree, link: state.demoMode ? null : readLink(), sample: state.demoMode });
+});
+
+/** 폰의 내 서재는 서재 주인 줄(내보내기·링크 복사)을 맨 아래에 보여 줘서, Tab 순서도 맞게 DOM 에서 서재 뒤로 옮깁니다. */
+const profileStrip = document.querySelector(".profile-strip");
+const PHONE = window.matchMedia("(max-width: 767px)");
+function placeStrip() {
+  if (document.body.classList.contains("is-home") && PHONE.matches) reportEl.after(profileStrip);
+  else reportEl.before(profileStrip);
+}
+PHONE.addEventListener("change", placeStrip);
+
+/** [내 서재]: 연결했으면 내 서재 + 편집기, 개발자 모드면 샘플 서재 + 편집기, 아니면 체험 쓰기. 이미 있으면 편집기로 갑니다. */
+async function openHome() {
+  const mode = homeModeNow();
+  if (mode === writerMode) {
+    state.inFlight = null; // 받던 남의 서재가 늦게 와도 내 서재를 덮지 않게(마지막 누름이 이김)
+    setBusy(false);
+    window.scrollTo(0, 0);
+    return studio.focus();
+  }
+  await leaveWriter();
+  if (mode === "trial") {
+    writerMode = mode;
+    document.body.classList.remove("is-landing");
+    dom.tip.hidden = true;
+    placeStudio("page");
+    return studio.open({ link: null, tree: null, trial: true });
+  }
+  setActiveTab("overview");
+  if (mode === "sample-home") return loadDemo("", { home: true });
+  const link = readLink();
+  if (isMine()) return mountHome("home"); // 이미 연 서재가 내 것
+  // 장 목록 없이 열면 이어 쓰던 장의 타이머가 끝나 버리므로, 트리를 받은 뒤에 엽니다(받는 동안 남의 서재는 비웁니다).
+  resetReport();
+  enterReport();
+  writerMode = "loading";
+  placeStudio("home");
+  studio.loading("불러오는 중…");
+  await loadSeed(link.seedId, { home: true }); // 받으면 syncHome 이 편집기를 엽니다. 못 받으면 loadSeed 가 첫 화면에 이유를 알립니다.
+}
+
+/** 서재를 그린 뒤: 내 서재면 맨 위에 편집기, 아니면 닫습니다. home=false 면 편집기를 달지 않습니다(랭킹·남의 서재에서 다시 불러오기). */
+function syncHome(home = true) {
+  if (home && isMine()) mountHome(homeModeNow());
+  else if (writerMode !== "trial") leaveWriter();
+}
+
+function mountHome(mode) {
+  if (mode === writerMode) return studio.setTree(state.tree); // 다시 불러옴: 오늘 합계·면 목록만 새로(글·타이머 그대로)
+  writerMode = mode;
+  placeStudio("home");
+  if (mode === "sample-home") return studio.open({ link: null, tree: state.tree, sample: true });
+  studio.open({ link: readLink(), tree: state.tree, sample: false });
+  offerTrial();
+}
+
+/** 쓰기를 떠납니다. 편집기는 바로 숨기고, 쓰던 글 저장이 끝난 뒤에 닫습니다. */
+async function leaveWriter() {
+  if (!writerMode) return;
+  writerMode = null;
+  document.body.classList.remove("is-home", "is-studio", "is-workspace");
+  placeStrip();
+  syncStudioButton();
+  syncNav();
+  await studio.flush();
+  if (writerMode) return; // 기다리는 동안 다시 왔습니다
+  studio.close();
+  placeStudio(null);
+}
+
+/** 위 막대에서 지금 화면을 표시합니다. 다른 사람 서재를 보는 중이면 표시하지 않습니다. */
+function syncNav() {
+  const body = document.body.classList;
+  // 쓰기 공간·남의 서재에서는 표시하지 않고, 첫 화면이면 [랭킹]에 표시합니다.
+  const now = body.contains("is-home") || body.contains("is-studio") ? "" : body.contains("is-landing") ? "hall" : "";
+  for (const el of document.querySelectorAll("[data-go]")) {
+    if (el.dataset.go === now) el.setAttribute("aria-current", "page"); else el.removeAttribute("aria-current");
   }
 }
 
-function saveTheme(theme) {
-  try {
-    localStorage.setItem(STORAGE_KEY_THEME, theme);
-  } catch {
-    /* 프라이빗 모드 등에서 무시 */
+/** 위 막대 화면 이동. 랭킹은 편집기 없이 순위만 봅니다(내 서재의 편집기는 닫고 저장을 마침). */
+function go(view) {
+  if (view === "home") return openHome();
+  if (view === "hall") return showLanding();
+  if (view === "hall-shelf") { // 첫 화면의 모두의 서재 구역으로
+    showLanding();
+    return document.getElementById("hall")?.scrollIntoView({ block: "start" });
   }
+  if (writerMode === "loading") { // 받던 내 서재가 늦게 와도 순위 위에 편집기를 달지 않게
+    state.inFlight = null;
+    setBusy(false);
+  }
+  if (devOn() && !readLink() && !state.demoMode) loadDemo("", { home: false }); // 개발자 모드 순위는 샘플만(서버에 묻지 않음)
+  leaveWriter();
+  enterReport();
+  setActiveTab("ranking");
 }
 
-/* ─────────────────────────── 커뮤니티 (갤러리 / 랭킹) ─────────────────────────── */
+document.querySelector(".site-header").addEventListener("click", (event) => {
+  const view = event.target.closest("[data-go]")?.dataset.go;
+  if (view) go(view);
+});
+$("trial-link").addEventListener("click", () => openLinkDialog());
+$("trial-sample").addEventListener("click", () => loadDemo());
+
+/** 체험 글을 오늘 면에 붙일지 한 번 묻습니다. "attach" | "discard" | ""(Esc) */
+function askTrial() {
+  trialDialog.returnValue = "";
+  trialDialog.showModal();
+  return new Promise((resolve) => trialDialog.addEventListener("close", () => resolve(trialDialog.returnValue), { once: true }));
+}
+
+/**
+ * 연결한 쓰기 화면을 열 때마다: 남은 체험 글이 있으면 오늘 면에 붙일지 묻습니다.
+ * 체험 글은 버리거나, 붙인 글이 서버에 저장됐을 때만 지웁니다(Esc·새로고침·저장 실패면 다음에 다시 물음).
+ */
+async function offerTrial() {
+  await studio.loaded;
+  const body = studio.todayBody();
+  if (writerMode !== "home" || body == null) return; // 글을 못 받았으면 다음에 엽니다
+  const draft = loadJSON(TRIAL_KEY);
+  const step = trialStep(draft, body, MAX_CHARS);
+  if (step === "done") return removeKey(TRIAL_KEY);
+  if (step === "too-long") return studio.say("체험 글이 길어 오늘 면에 붙이지 못했어요 · 이 브라우저에 남겨 뒀어요");
+  if (step !== "ask" || trialDialog.open) return;
+  const answer = await askTrial();
+  if (writerMode !== "home") return; // 묻는 동안 떠났으면 다음에 다시
+  if (answer === "discard") removeKey(TRIAL_KEY);
+  if (answer === "attach") studio.attach(draft, () => removeKey(TRIAL_KEY));
+}
+
+/** 연결한 뒤: 방금 친 체험 글까지 저장하고 내 서재를 엽니다(붙일지는 offerTrial 이 묻습니다). */
+async function afterLink() {
+  if (writerMode === "trial") await studio.flush();
+  openHome();
+}
+
+/** 서재의 "쓰기"는 내 서재(편집기가 있을 때)에서만 보이고, 누르면 편집기로 갑니다. */
+function syncStudioButton() {
+  dom.studioButton.hidden = !inHome();
+}
+
+dom.studioButton.addEventListener("click", () => studio.focus());
+
+const LINK_ERRORS_TOO_MANY = "연결된 브라우저가 너무 많아요. 앱에서 정리한 뒤 다시 해 주세요.";
+
+function openLinkDialog() {
+  linkInput.value = "";
+  linkError.textContent = "";
+  linkDialog.showModal();
+  startQrPairing();
+}
+
+/* ── QR 연결: 대화상자가 열려 있는 동안만 묻고, 닫히거나 새 QR 을 받으면 앞의 것은 멈춥니다 ── */
+const linkQr = $("link-qr");
+const linkQrStatus = $("link-qr-status");
+const linkQrRenew = $("link-qr-renew");
+const QR_ERRORS = {
+  expired: "QR 시간이 지났어요. 새 QR을 받아 주세요.",
+  too_many: LINK_ERRORS_TOO_MANY,
+  network: "QR을 만들지 못했어요. 인터넷을 확인하고 새 QR을 받아 주세요.",
+};
+let pairRun = 0;
+let qrToString = null;
+
+async function startQrPairing() {
+  const run = ++pairRun;
+  linkQr.replaceChildren();
+  linkQrRenew.hidden = true;
+  linkQrStatus.textContent = "QR을 만드는 중…";
+  const result = await runPairing({
+    open: openLinkPair,
+    claim: claimLinkPair,
+    wait: (ms) => new Promise((r) => setTimeout(r, ms)),
+    alive: () => run === pairRun && linkDialog.open,
+    show: async (url) => {
+      qrToString ??= (await import(new URL("./vendor/qrcode.min.js", import.meta.url).href)).toString;
+      const svg = await qrToString(url, { type: "svg", margin: 2, color: { dark: "#1E1B18", light: "#F5EFE4" } });
+      if (run !== pairRun) return;
+      linkQr.innerHTML = svg; // 라이브러리가 만든 SVG(우리가 넘긴 주소만 담김)
+      linkQrStatus.textContent = "휴대폰으로 찍으면 저절로 연결돼요. 3분 동안 쓸 수 있어요.";
+    },
+  }).catch(() => ({ error: "network" }));
+  if (run !== pairRun || result.error === "stopped") return;
+  if (result.error) {
+    linkQr.replaceChildren();
+    linkQrStatus.textContent = QR_ERRORS[result.error];
+    linkQrRenew.hidden = false;
+    return;
+  }
+  finishLink(result);
+}
+
+linkQrRenew.addEventListener("click", () => startQrPairing());
+
+/** 6자리 코드·QR 어느 쪽으로든 열쇠를 받으면 여기서 저장하고 내 서재를 엽니다. */
+function finishLink({ seedId, webKey }) {
+  pairRun += 1; // 돌고 있는 QR 묻기를 멈춥니다
+  saveLink({ seedId, webKey });
+  saveDev(false); // 실제 연결이 생기면 개발자 모드(샘플)는 끕니다
+  syncDev();
+  linkDialog.close();
+  renderLinkButtons();
+  afterLink();
+}
+
+const LINK_ERRORS = {
+  404: "코드가 맞지 않거나 만료됐어요. 앱에서 새 코드를 받아 주세요.",
+  429: "시도가 너무 많아요. 잠시 뒤에 다시 해 주세요.",
+  409: LINK_ERRORS_TOO_MANY,
+};
+
+dom.landingLink?.addEventListener("click", () => {
+  const link = readLink();
+  if (link) return loadSeed(link.seedId);
+  openLinkDialog();
+});
+$("link-cancel")?.addEventListener("click", () => linkDialog.close());
+$("link-form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const code = linkInput.value.trim();
+  if (!/^\d{6}$/.test(code)) {
+    linkError.textContent = "숫자 6자리를 넣어 주세요.";
+    return;
+  }
+  const submit = event.submitter;
+  if (submit) submit.disabled = true;
+  const res = await redeemLinkCode(code);
+  if (submit) submit.disabled = false;
+  if (!res.ok) {
+    linkError.textContent = LINK_ERRORS[res.status] ?? "연결하지 못했어요. 잠시 뒤에 다시 해 주세요.";
+    return;
+  }
+  finishLink(res.data);
+});
+/* ── 개발자 모드: 로컬 개발 호스트에서만 켤 수 있습니다 (그 밖에서는 UI·경로 모두 없음) ──
+ * 켜 두면 새로고침해도 샘플 서재로 들어오는 "샘플 모드"입니다. 서고·모두의 서재·랭킹도 샘플만 씁니다. */
+
+/** 개발자 모드가 켜져 있는지. 로컬 개발 호스트가 아니면 저장된 값이 있어도 꺼진 것으로 봅니다. */
+const devOn = () => isDevHost(location.hostname) && readDev();
+
+/** 개발자 모드 표시(헤더 배지·첫 화면 끄기 버튼). 로컬 개발 호스트에서만 만들어집니다. */
+const devUi = [];
+function syncDev() {
+  for (const el of devUi) el.hidden = !devOn();
+}
+
+/** 개발자 모드 끄기: 샘플 흔적(최근 본 샘플 서재·샘플 타이머)을 지우고 평소 첫 화면으로. */
+async function exitDev() {
+  saveDev(false);
+  await leaveWriter(); // 샘플 쓰기 화면이 닫힌 뒤에 지워야 샘플 타이머가 다시 저장되지 않습니다
+  removeKey(`${TIMER_KEY}:sample`);
+  for (const item of searchHistory.list()) if (getMockTreeFor(item.seedId)) searchHistory.remove(item.seedId);
+  renderHistory();
+  state.hall.sample = false;
+  syncDev();
+  resetReport();
+  showLanding();
+}
+
+if (isDevHost(location.hostname)) {
+  // 실제 연결이 있으면 그쪽이 우선입니다.
+  const enterDev = () => { if (readLink()) return; saveDev(true); syncDev(); openHome(); };
+  const mkBtn = (text) => Object.assign(document.createElement("button"), { type: "button", className: "btn btn--outline btn--label", textContent: text });
+
+  const badge = mkBtn("개발자 모드 끄기");
+  badge.classList.add("dev-badge");
+  dom.badge.before(badge);
+  const landingOff = mkBtn("개발자 모드 끄기");
+  dom.landingUnlink?.after(landingOff);
+  devUi.push(badge, landingOff);
+  for (const el of devUi) el.addEventListener("click", exitDev);
+
+  const dlgBtn = mkBtn("개발자로 들어가기 (코드 없이)");
+  dlgBtn.classList.add("link-dialog__dev");
+  $("link-cancel")?.before(dlgBtn);
+  dlgBtn.addEventListener("click", () => { linkDialog.close(); enterDev(); });
+
+  syncDev(); // 켜 둔 개발자 모드도 첫 화면에서 시작하고, [내 책 열기]가 homeModeNow(entryView)로 샘플 작업 공간을 엽니다
+}
+// 서버의 내 열쇠를 먼저 지워 보고(실패해도 무관), 이 브라우저의 연결을 지웁니다.
+dom.landingUnlink?.addEventListener("click", async () => {
+  const link = readLink();
+  // 작업 공간에서 끊으면 쓰던 글을 먼저 저장하고 닫은 뒤 열쇠를 지웁니다(열쇠부터 지우면 마지막 글이 403 으로 이 브라우저에 남음).
+  if (document.body.classList.contains("is-workspace")) { await leaveWriter(); showLanding(); }
+  if (link) await revokeOwnKey(link);
+  clearLink();
+  renderLinkButtons();
+});
 
 /**
  * 커뮤니티 피드와 전역 통계를 불러옵니다.
@@ -506,16 +907,24 @@ function saveTheme(theme) {
  * @param {boolean} [force] 캐시를 무시하고 다시 불러옵니다 (갱신 버튼용).
  */
 async function loadCommunity(force = false) {
+  const mode = state.demoMode ? "sample" : "live";
   if (state.community.loading) return;
-  if (state.community.loaded && !force) return;
+  if (state.community.loaded && state.community.mode === mode && !force) return;
 
   state.community.loading = true;
 
-  // 두 요청은 서로 의존하지 않으므로 병렬로 보냅니다.
-  const [feedResult, statsResult] = await Promise.all([
-    fetchCommunityFeed({ sort: galleryRenderer.sortId }),
-    fetchCommunityStats(),
-  ]);
+  // 샘플 모드는 서버에 묻지 않고 샘플만 씁니다(실제 피드와 섞지 않음).
+  // 실제 모드의 두 요청은 서로 의존하지 않으므로 병렬로 보냅니다.
+  const [feedResult, statsResult] = mode === "sample"
+    ? [{ data: getMockCommunityFeed(), source: "mock" }, { data: getMockCommunityStats(), source: "mock" }]
+    : await Promise.all([fetchCommunityFeed({ sort: galleryRenderer.sortId }), fetchCommunityStats()]);
+
+  // 기다리는 동안 샘플↔실제가 바뀌었으면 버리고 지금 모드로 다시 불러옵니다.
+  if (mode !== (state.demoMode ? "sample" : "live")) {
+    state.community.loading = false;
+    loadCommunity();
+    return;
+  }
 
   state.community.users = Array.isArray(feedResult.data) ? feedResult.data : [];
   state.community.stats = statsResult.data ?? null;
@@ -523,6 +932,7 @@ async function loadCommunity(force = false) {
   // 상태를 실데이터라고 말하면 숫자의 출처를 오해하게 됩니다.
   state.community.source =
     feedResult.source === "live" && statsResult.source === "live" ? "live" : "mock";
+  state.community.mode = mode;
   state.community.loaded = true;
   state.community.loading = false;
 
@@ -605,6 +1015,7 @@ function setActiveTab(tabId) {
   Object.entries(dom.panels).forEach(([id, panel]) => {
     panel.hidden = id !== tabId;
   });
+  syncNav();
 
   // 커뮤니티 탭은 처음 열 때만 불러옵니다.
   // 캔버스가 있는 갤러리는 숨겨진 동안 그려 두면 폭이 0 이라 깨지므로,
@@ -612,14 +1023,6 @@ function setActiveTab(tabId) {
   if (tabId === "gallery" || tabId === "ranking") {
     loadCommunity();
   }
-}
-
-/* ─────────────────────────── 기록 → 캔버스 연동 ─────────────────────────── */
-
-/** 캔버스는 사이드바 허어로에 항상 표시되므로 좌표만 지목합니다. */
-function focusRecordOnCanvas(record) {
-  canvasRenderer.focusCell(record.x, record.y);
-  dom.canvasFrame?.scrollIntoView({ behavior: "smooth", block: "center" });
 }
 
 /* ─────────────────────────── 내 라이브러리 ─────────────────────────── */
@@ -631,7 +1034,7 @@ function renderHistory() {
   if (items.length === 0) {
     const empty = document.createElement("li");
     empty.className = "history-empty";
-    empty.textContent = "조회한 트리가 없습니다";
+    empty.textContent = "찾아본 서재가 없어요";
     dom.historyList.append(empty);
     return;
   }
@@ -704,7 +1107,7 @@ function syncPinButton() {
   const pinned = state.seedId ? searchHistory.isPinned(state.seedId) : false;
   dom.pinButton.setAttribute("aria-pressed", String(pinned));
   dom.pinButton.disabled = !state.seedId;
-  const label = pinned ? "라이브러리에서 제거" : "라이브러리에 추가";
+  const label = pinned ? "즐겨찾기에서 빼기" : "즐겨찾기에 추가";
   dom.pinButton.title = label;
   dom.pinButton.setAttribute("aria-label", label);
 }
@@ -719,19 +1122,29 @@ function syncPinButton() {
  * 검색창 + 집중의 숲 + 보조 콘텐츠(최근 검색 · 통계)를 보여줍니다.
  */
 function showLanding() {
+  const left = leaveWriter();
+  state.inFlight = null; // 받던 서재가 늦게 와도 이 화면을 덮지 않게
+  setBusy(false);
   document.body.classList.add("is-landing");
+  syncNav();
+  if (dom.landingError) dom.landingError.hidden = true;
   // 리포트가 비어 있도록 되돌려, 랜딩에서 리포트로 넘어갈 때 이전 잔상이 없게 합니다.
-  renderEmpty();
-  setConnection(CONNECTION_STATE.IDLE, "공유된 Seed ID 로 트리를 조회합니다.");
-  dom.demoToggle.setAttribute("aria-checked", "false");
-  state.demoMode = false;
+  resetReport();
 
   renderLandingRecent();
-  loadLandingForest();
-  // 랜딩이 다시 보이면 숲 폭을 새로 잽니다.
-  forest.resize();
+  renderLinkButtons();
+  loadLandingHall();
 
-  dom.landingInput?.focus();
+  // 쓰기 화면이 닫힌 뒤에야 검색칸이 보여 포커스를 받습니다.
+  left.then(() => { if (document.body.classList.contains("is-landing")) dom.landingInput?.focus({ preventScroll: true }); });
+}
+
+/** 서재 화면을 비우고 샘플 모드를 끕니다. */
+function resetReport() {
+  renderEmpty();
+  setConnection(CONNECTION_STATE.IDLE, "공유된 친구 코드로 서재를 열어요.");
+  dom.demoToggle.setAttribute("aria-checked", "false");
+  state.demoMode = false;
 }
 
 /** 랜딩의 "최근 검색" 칩을 라이브러리에서 채웁니다. */
@@ -770,32 +1183,28 @@ function renderLandingRecent() {
   dom.landingRecentSection.hidden = false;
 }
 
-/* ─────────────────────────── 집중의 숲 (첫 화면) ─────────────────────────── */
+/* ─────────────────────────── 모두의 서고 (첫 화면) ─────────────────────────── */
 
 /** 같은 데이터를 다시 받아 오기 전까지 기다리는 시간 */
-const FOREST_REFRESH_MS = 60_000;
+const HALL_REFRESH_MS = 60_000;
 
-/** 숲에 올릴 사용자 수 상한. 서버 피드 상한과 같습니다. */
-const FOREST_FEED_LIMIT = 200;
+/** 서고에 꽂을 사람 수 상한. 서버 피드 상한과 같습니다. */
+const HALL_FEED_LIMIT = 200;
 
-/**
- * 첫 화면의 "집중의 숲"을 채웁니다.
- *
- * 커뮤니티 피드로 사용자를 받아 랭킹순으로 나무에 앉히고, 전역 통계 한 줄도 같이 채웁니다.
- * 랜딩을 오갈 때마다 네트워크를 때리지 않도록 1분 안에는 다시 받지 않습니다.
- */
-async function loadLandingForest() {
-  const info = state.forest;
-  if (info.loading) return;
-  if (info.loadedAt && Date.now() - info.loadedAt < FOREST_REFRESH_MS) {
-    renderForest();
+/** 첫 화면 서고를 채웁니다. 1분 안에는 다시 받지 않습니다. */
+async function loadLandingHall() {
+  const info = state.hall;
+  if (info.loading) return info.loading; // 받는 중이면 그 받기가 끝날 때까지(이름 검색이 빈 목록으로 찾지 않게)
+  if (info.loadedAt && Date.now() - info.loadedAt < HALL_REFRESH_MS) {
+    renderHallView();
     return;
   }
 
-  info.loading = true;
+  let done;
+  info.loading = new Promise((r) => (done = r));
   try {
     const [feedResult, statsResult] = await Promise.all([
-      fetchCommunityFeed({ sort: "recent", limit: FOREST_FEED_LIMIT }),
+      fetchCommunityFeed({ sort: "recent", limit: HALL_FEED_LIMIT }),
       fetchCommunityStats(),
     ]);
     info.users = Array.isArray(feedResult.data) ? feedResult.data : [];
@@ -804,239 +1213,194 @@ async function loadLandingForest() {
     info.loadedAt = Date.now();
   } finally {
     info.loading = false;
+    done();
   }
-  renderForest();
+  renderHallView();
 }
 
 /**
- * 실제 사용자가 이 수보다 적으면, 숲이 휑해 보이지 않게 샘플 사용자를 뒤에 채워 보여 줍니다.
- *
- * 졸업작품 시연에서는 서버에 동기화한 사람이 한두 명뿐이라 숲에 점이 하나만 보였습니다.
- * 실제 사용자가 이만큼 모이면 샘플은 자동으로 빠지고 실제 데이터만 남습니다.
+ * 실제 사용자가 이 수보다 적으면 서고가 휑해 보이지 않게 샘플 사용자를 뒤에 채웁니다.
+ * 실제 사용자가 이만큼 모이면 샘플은 자동으로 빠집니다.
  */
-const FOREST_MIN_REAL_USERS = 10;
+const HALL_MIN_REAL_USERS = 10;
 
 /**
- * 지금 보여줄 사용자와 통계.
- *
- * 사용자마다 `isSample` 을 달아 둡니다. 실제와 샘플이 섞이면 "화면 전체가 샘플인가" 로는
- * 누른 점이 어느 쪽인지 알 수 없기 때문입니다.
- *
- * @returns {{users: object[], stats: object|null, isSample: boolean, serverDown: boolean,
- *            realCount: number, sampleCount: number}}
+ * 지금 보여줄 사용자와 통계. 사용자마다 `isSample` 을 달아 둡니다
+ * (실제와 샘플이 섞이면 누른 책이 어느 쪽인지 알아야 하므로).
  */
-function forestView() {
-  const info = state.forest;
+function hallView() {
+  const info = state.hall;
   const serverDown = info.source === "mock";
   const mark = (list, isSample) => (Array.isArray(list) ? list : []).map((user) => ({ ...user, isSample }));
 
-  // 서버에 못 붙었으면 api.js 가 이미 샘플로 채워 준 값을 그대로 씁니다.
   if (serverDown) {
     const users = mark(info.users, true);
     return { users, stats: info.stats, isSample: true, serverDown, realCount: 0, sampleCount: users.length };
   }
 
-  // 사용자가 "샘플 숲 미리보기"를 켠 경우: 샘플만 보여 줍니다.
-  if (info.sample) {
+  // 샘플 미리보기·개발자 모드: 실제 피드는 섞지 않습니다.
+  if (info.sample || devOn()) {
     const users = mark(getMockCommunityFeed(), true);
-    return {
-      users,
-      stats: getMockCommunityStats(),
-      isSample: true,
-      serverDown,
-      realCount: 0,
-      sampleCount: users.length,
-    };
+    return { users, stats: getMockCommunityStats(), isSample: true, serverDown, realCount: 0, sampleCount: users.length };
   }
 
   const real = mark(info.users, false);
-
-  // 실제 사용자가 충분하면 실제 데이터만 보여 줍니다.
-  if (real.length >= FOREST_MIN_REAL_USERS) {
+  if (real.length >= HALL_MIN_REAL_USERS) {
     return { users: real, stats: info.stats, isSample: false, serverDown, realCount: real.length, sampleCount: 0 };
   }
 
-  // 실제 사용자가 적으면 샘플 사용자를 채웁니다. 같은 Seed ID 는 실제 쪽이 이깁니다.
   const realIds = new Set(real.map((user) => normalizeSeedId(user.seedId)));
   const filler = mark(getMockCommunityFeed(), true).filter(
     (user) => !realIds.has(normalizeSeedId(user.seedId)),
   );
-  const users = [...real, ...filler];
-
-  // 통계 한 줄도 실제와 샘플을 합쳐 보여 줍니다 (사용자 수·총 시간만 더하면 됩니다).
-  const sampleStats = getMockCommunityStats();
-  const realStats = info.stats ?? {};
-  const stats = {
-    ...sampleStats,
-    userCount: (Number(realStats.userCount) || real.length) + filler.length,
-    totalFocusSeconds:
-      (Number(realStats.totalFocusSeconds) || 0) +
-      filler.reduce((sum, user) => sum + (Number(user.totalFocusSeconds) || 0), 0),
-  };
-
-  return {
-    users,
-    stats,
-    isSample: real.length === 0,
-    serverDown,
-    realCount: real.length,
-    sampleCount: filler.length,
-  };
+  const users = [...real, ...filler].slice(0, HALL_FEED_LIMIT);
+  // 통계 한 줄은 샘플을 더하지 않습니다: 실제가 있으면 실제 숫자만, 없으면 샘플 숫자에 "샘플"을 붙입니다.
+  const stats = real.length > 0 ? info.stats ?? { userCount: real.length, totalFocusSeconds: real.reduce((sum, u) => sum + (Number(u.totalFocusSeconds) || 0), 0) } : getMockCommunityStats();
+  return { users, stats, isSample: real.length === 0, serverDown, realCount: real.length, sampleCount: filler.length };
 }
 
-/** 숲 화면 전체(나무, 안내, 목록, 통계 한 줄)를 현재 상태로 다시 그립니다. */
-function renderForest() {
-  const { users, stats, isSample, serverDown, realCount, sampleCount } = forestView();
-  const ranked = rankUsers(users);
-  forest.setUsers(ranked);
+/** 서고 화면(모두의 표지, 평대, 상태 줄, 통계 한 줄)을 다시 그립니다. */
+function renderHallView() {
+  const { users, stats, isSample, serverDown, realCount, sampleCount } = hallView();
 
-  // 빈 숲 안내
-  dom.forestEmpty.hidden = ranked.length > 0;
-
-  // 상태 줄
-  const seated = forest.seated;
-  let status = "";
-  if (serverDown) status = "서버에 연결하지 못해 샘플 데이터를 보여드려요";
-  else if (realCount > 0 && sampleCount > 0) {
-    // 실제 사용자 + 샘플 사용자가 섞인 경우: 어디까지가 실제인지 숨기지 않습니다.
-    status = `실제 ${formatCount(realCount, "명")} + 샘플 ${formatCount(sampleCount, "명")}`;
-  } else if (isSample) status = `샘플 데이터 · ${formatCount(ranked.length, "명")}`;
-  else if (ranked.length > 0) status = `${formatCount(ranked.length, "명")}이 숲에 있어요`;
-  if (ranked.length > seated) status += ` (상위 ${formatCount(seated, "명")}만 표시)`;
-  dom.forestStatus.textContent = status;
-
-  // 샘플 토글 (서버에 못 붙었을 때는 이미 샘플이라 필요 없음)
-  dom.forestSampleToggle.hidden = serverDown;
-  dom.forestSampleToggle.textContent = state.forest.sample ? "실제 숲 보기" : "샘플 숲 미리보기";
-  dom.forestSampleToggle.setAttribute("aria-pressed", String(state.forest.sample));
-
-  // 키보드/스크린 리더용 랭킹 목록
-  const fragment = document.createDocumentFragment();
-  ranked.slice(0, seated).forEach((user) => {
-    const item = document.createElement("li");
-    const button = document.createElement("button");
-    button.type = "button";
-    button.setAttribute("aria-label", `${user.rank}위 ${user.nickname || user.seedId} 전적 보기`);
-
-    const no = document.createElement("span");
-    no.className = "forest__rank-no";
-    no.textContent = `${user.rank}`;
-    const name = document.createElement("span");
-    name.className = "forest__rank-name";
-    name.textContent = user.nickname || user.seedId;
-    const meta = document.createElement("span");
-    meta.className = "forest__rank-meta";
-    meta.textContent = formatHours(user.totalFocusSeconds ?? 0);
-
-    button.append(no, name, meta);
-    button.addEventListener("click", () => openForestUser(user));
-    item.append(button);
-    fragment.append(item);
+  renderCoverHall(dom.hallBody, users, {
+    store: hallCovers,
+    onOpen: (user) => openHallUser(user),
+    onHover: (user, el) => showHallTip(user, el),
   });
-  dom.forestList.replaceChildren(fragment);
-  dom.forestListWrap.hidden = ranked.length === 0;
+  dom.hallEmpty.hidden = users.length > 0;
+  renderBoard(users, stats);
 
-  // 목록·안내가 생기거나 사라지면 나무 자리가 밀리므로, 도트 좌표를 다시 잽니다.
-  forest.resize();
+  let status = "";
+  if (serverDown) status = "서버에 연결하지 못해 샘플을 보여 드려요";
+  else if (realCount > 0 && sampleCount > 0) status = `실제 서재 ${formatCount(realCount, "곳")} · 샘플 ${formatCount(sampleCount, "곳")}`;
+  else if (isSample) status = `샘플 · 서재 ${formatCount(users.length, "곳")}`;
+  else if (users.length > 0) status = `서재 ${formatCount(users.length, "곳")}의 책이 꽂혀 있어요`;
+  dom.hallStatus.textContent = status;
 
-  // 전역 통계 한 줄
+  dom.hallSampleToggle.hidden = serverDown || devOn();
+  dom.hallSampleToggle.textContent = state.hall.sample ? "실제 서재 보기" : "샘플로 미리보기";
+  dom.hallSampleToggle.setAttribute("aria-pressed", String(state.hall.sample));
+
   if (dom.landingStats) {
-    const count = Number(stats?.userCount ?? ranked.length) || 0;
+    const count = Number(stats?.userCount ?? users.length) || 0;
     if (count > 0) {
-      const people = formatCount(count, "명");
-      const hours = formatHours(stats?.totalFocusSeconds ?? 0);
-      dom.landingStats.innerHTML = `지금까지 <b>${people}</b>이 <b>${hours}</b> 집중했어요`;
+      dom.landingStats.innerHTML = `${isSample ? "샘플 · " : ""}지금까지 <b>${formatCount(count, "명")}</b>이 <b>${formatHours(stats?.totalFocusSeconds ?? 0)}</b> 집중했어요`;
     } else {
-      dom.landingStats.textContent = "첫 번째 기록을 기다리고 있어요";
+      dom.landingStats.textContent = "첫 번째 책을 기다리고 있어요";
     }
   }
 }
 
-/** 숲에서 점을 골랐을 때: 그 사람의 전적으로 넘어갑니다. */
-function openForestUser(user) {
+/** 전적 페이지 이름 아래 "이번 주 N위" — 모두의 서재 목록을 받아 둔 때만, 이번 주에 집중한 사람만. */
+function renderOwnerRank() {
+  const el = document.getElementById("tree-rank");
+  if (!el) return;
+  const row = state.hall.loadedAt ? rankRows(rankPool(hallView()), "week", new Date(), Infinity).find((r) => normalizeSeedId(r.seedId) === state.seedId) : null;
+  el.hidden = !(row && row.weekSeconds > 0);
+  if (!el.hidden) el.textContent = `이번 주 ${row.rank}위`;
+}
+
+/** 첫 화면 순위표: 이번 주 / 전체 (고른 쪽은 이 화면에서만 기억). */
+function renderBoard(users, stats) {
+  const host = document.getElementById("rank-board");
+  if (!host) return;
+  renderRankBoard(host, {
+    users, stats, mode: state.hall.rankMode ?? "week", store: rankCovers,
+    onOpen: (user) => user && openHallUser(user),
+    onMode: (mode) => { state.hall.rankMode = mode; renderBoard(users, stats); },
+  });
+}
+
+/** 책에 올리거나 포커스하면 닉네임·누적 시간 말풍선. */
+function showHallTip(user, el) {
+  const tip = dom.tip;
+  if (!user || !el) {
+    tip.hidden = true;
+    return;
+  }
+  tip.textContent = `${user.nickname || user.seedId} · 누적 ${formatHours(user.totalFocusSeconds ?? 0)}${user.isSample ? " · 샘플" : ""}`;
+  tip.hidden = false;
+  const rect = el.getBoundingClientRect();
+  const width = tip.offsetWidth;
+  const left = Math.min(Math.max(8, rect.left + rect.width / 2 - width / 2), window.innerWidth - width - 8);
+  tip.style.left = `${left}px`;
+  tip.style.top = `${Math.max(8, rect.top - tip.offsetHeight - 6)}px`;
+}
+
+/** 서고에서 책을 골랐을 때: 그 사람의 서재로 넘어갑니다. */
+function openHallUser(user) {
+  dom.tip.hidden = true;
   // 실제와 샘플이 섞여 있으므로 화면 전체가 아니라 눌린 사람의 표시로 판단합니다.
+  // 샘플 사용자는 서버에 없으므로 그 사람의 샘플 서재를 바로 엽니다.
   if (user.isSample) {
-    loadSampleUser(user);
+    loadDemo(user.seedId);
     return;
   }
   openSeedFromCommunity(user.seedId);
 }
 
-/**
- * 샘플 숲의 사용자는 서버에 없으므로, 피드가 들고 있는 그 사람의 트리를 그대로 전적 화면에 올립니다.
- * (서버 조회를 거치면 어느 사용자를 눌러도 같은 샘플 전적이 나옵니다.)
- */
-function loadSampleUser(user) {
-  enterReport();
-  // 상세 전적(기록·카테고리 시간·잡초 포함)이 있으면 그것을, 없으면 피드의 썸네일 점을 씁니다.
-  const detail = getMockTreeFor(user.seedId);
-  const tree = normalizeTree(
-    detail ?? {
-      seedId: user.seedId,
-      ownerNickname: user.nickname,
-      globalFocusSeconds: user.totalFocusSeconds,
-      categories: user.categories,
-      dots: user.dots,
-      grid: user.grid,
-    },
-  );
-  renderTree(tree);
-
-  searchHistory.add(tree.seedId, tree.ownerNickname);
-  renderHistory();
-  syncPinButton();
-
-  setConnection(CONNECTION_STATE.DEMO);
-  dom.hint.textContent = "샘플 데이터를 표시하고 있습니다.";
-  dom.demoToggle.setAttribute("aria-checked", "true");
-  state.demoMode = true;
-}
-
-/** 랜딩을 걷어내고 전적 리포트 화면으로 진입합니다. */
+/** 랜딩을 걷어내고 서재 화면으로 진입합니다. 체험 쓰기 화면은 닫고, 내 서재 편집기는 서재를 그린 뒤 syncHome 이 정합니다. */
 function enterReport() {
+  if (writerMode === "trial") leaveWriter();
   document.body.classList.remove("is-landing");
-  // 리포트가 보이게 된 뒤에야 캔버스가 올바른 폭을 측정할 수 있습니다.
-  canvasRenderer.resize();
+  dom.tip.hidden = true;
+  syncNav();
 }
 
 /* ─────────────────────────── Flows ─────────────────────────── */
 
 /**
- * 샘플 데이터 로드
+ * 샘플 서재 열기 (서버에 묻지 않음)
  *
- * @param {string} [reason] 화면에 덧붙일 사유 (조회 실패 등)
- * @param {string} [seedId] 샘플 유저의 Seed ID. 샘플 유저이면 그 사람의 전적을,
- *   아니면 대표 샘플 나무를 보여 줍니다.
+ * @param {string} [seedId] 샘플 사람의 Seed ID. 샘플이면 그 사람의 서재를,
+ *   아니면 대표 샘플 서재를 보여 줍니다.
  */
-function loadDemo(reason = "", seedId = "") {
+function loadDemo(seedId = "", { home = false } = {}) { // home=true 는 [내 책 열기]에서만(내 서재여도 검색·순위에서 열면 전적 페이지)
   enterReport();
+  state.inFlight = null; // 기다리던 실제 조회가 있으면 버립니다
+  setBusy(false);
+  state.demoMode = true; // renderTree 가 샘플 모드로 그리도록 먼저
   const tree = normalizeTree(getMockTreeFor(seedId) ?? getMockTree());
   renderTree(tree);
 
-  // 샘플도 "조회한 트리"로 취급해 라이브러리에 남깁니다.
+  // 샘플도 "열어 본 서재"로 취급해 최근 본 서재에 남깁니다.
   searchHistory.add(tree.seedId, tree.ownerNickname);
   renderHistory();
   syncPinButton();
 
-  setConnection(CONNECTION_STATE.DEMO);
-  dom.hint.textContent = reason
-    ? `${reason} · 샘플 데이터로 표시합니다.`
-    : "샘플 데이터를 표시하고 있습니다.";
+  setConnection(CONNECTION_STATE.DEMO, "샘플 서재를 보고 있어요. 앱에서 동기화한 실제 기록이 아니에요.");
   dom.demoToggle.setAttribute("aria-checked", "true");
-  state.demoMode = true;
+  syncHome(home);
 }
 
-/** Seed ID 로 실데이터 조회 (실패 시 샘플 폴백) */
-async function loadSeed(seedId) {
+/** 서재를 불러오지 못한 이유를 한국어 한 줄로. 404 와 연결 실패를 나눕니다. */
+function loadErrorText(error) {
+  if (error?.status === 404) return "이 친구 코드로 된 서재가 없어요. 친구 코드를 다시 확인해 주세요.";
+  if (error?.name === "AbortError") return "서버 응답이 늦어요. 잠시 뒤에 다시 해 주세요.";
+  if (error?.status) return "서버에 문제가 있어 서재를 불러오지 못했어요. 잠시 뒤에 다시 해 주세요.";
+  return "서버에 연결하지 못했어요. 인터넷 연결을 확인하고 다시 해 주세요.";
+}
+
+/** Seed ID 로 실데이터 조회. 실패하면 샘플로 바꾸지 않고 이유를 알려 줍니다. */
+async function loadSeed(seedId, { home = false } = {}) {
   const trimmed = normalizeSeedId(seedId);
   if (!trimmed) {
-    dom.hint.textContent = "Seed ID 를 입력해 주세요.";
-    dom.seedInput.focus();
+    dom.hint.textContent = "친구 코드를 넣어 주세요.";
+    if (document.body.classList.contains("is-landing")) showLandingError("친구 코드를 넣어 주세요.");
+    else dom.seedInput.focus();
     return;
   }
 
+  // 샘플 Seed 는 서버에 없으므로 묻지 않고 그 사람의 샘플 서재를 엽니다.
+  if (getMockTreeFor(trimmed)) {
+    loadDemo(trimmed, { home });
+    return;
+  }
+
+  if (dom.landingError) dom.landingError.hidden = true;
   setBusy(true);
-  setConnection(CONNECTION_STATE.LOADING, "Cloudflare Worker 에서 트리를 가져오는 중…");
+  setConnection(CONNECTION_STATE.LOADING, "서재를 불러오는 중…");
 
   const request = fetchTree(trimmed);
   state.inFlight = request;
@@ -1046,15 +1410,13 @@ async function loadSeed(seedId) {
     if (state.inFlight !== request) return; // 최신 요청이 아니면 폐기
 
     const tree = normalizeTree(raw, trimmed);
-    if (tree.dots.length === 0) {
-      throw new Error("트리에 점 데이터가 없습니다");
-    }
 
     enterReport();
-    renderTree(tree);
-    setConnection(CONNECTION_STATE.LIVE, "실시간 데이터를 표시하고 있습니다.");
-    dom.demoToggle.setAttribute("aria-checked", "false");
     state.demoMode = false;
+    renderTree(tree);
+    setConnection(CONNECTION_STATE.LIVE, "실제 데이터를 보고 있어요.");
+    dom.demoToggle.setAttribute("aria-checked", "false");
+    syncHome(home);
 
     saveLastSeed(trimmed);
     searchHistory.add(trimmed, tree.ownerNickname);
@@ -1063,23 +1425,14 @@ async function loadSeed(seedId) {
   } catch (error) {
     if (state.inFlight !== request) return;
 
-    // 샘플 숲·갤러리에서 고른 샘플 유저는 서버에 없습니다. 이때 대표 나무로 대신하면
-    // 누구를 눌러도 같은 화면이 나오므로, 그 사람의 샘플 전적을 보여 줍니다.
-    // 서버 오류가 아니므로 오류 배지도 달지 않습니다.
-    if (getMockTreeFor(trimmed)) {
-      loadDemo("", trimmed);
-      dom.hint.textContent = "샘플 유저의 전적이에요. 앱에서 동기화한 실제 기록이 아닙니다.";
-      return;
+    // 남의 샘플 서재로 바꾸지 않습니다. 열린 서재가 없으면 첫 화면에, 있으면 그대로 두고 안내 줄에 알립니다.
+    const message = loadErrorText(error);
+    if (!state.tree) {
+      showLanding();
+      showLandingError(message);
+    } else {
+      setConnection(state.demoMode ? CONNECTION_STATE.DEMO : CONNECTION_STATE.LIVE, message);
     }
-
-    const message =
-      error?.name === "AbortError"
-        ? "요청 시간 초과"
-        : String(error?.message ?? "알 수 없는 오류");
-
-    // 사용자가 빈 화면을 보지 않도록 즉시 샘플 데이터로 폴백
-    loadDemo(`조회 실패: ${message}`);
-    setConnection(CONNECTION_STATE.ERROR);
   } finally {
     if (state.inFlight === request) {
       state.inFlight = null;
@@ -1088,223 +1441,22 @@ async function loadSeed(seedId) {
   }
 }
 
-/** 전적 갱신: 현재 보고 있는 대상을 다시 불러옵니다. */
+/** 첫 화면 검색 아래에 오류 한 줄. */
+function showLandingError(message) {
+  if (!dom.landingError) return;
+  dom.landingError.textContent = message;
+  dom.landingError.hidden = false;
+}
+
+/** 서재 다시 불러오기: 보던 화면 그대로(내 서재면 편집기 유지, 랭킹·남의 서재면 편집기 없이). */
 function refresh() {
+  const home = inHome();
   if (state.demoMode || !state.seedId) {
-    // 보던 샘플 유저가 있으면 같은 사람을 다시 불러옵니다.
-    loadDemo("", state.seedId);
+    // 보던 샘플 사람이 있으면 같은 사람을 다시 불러옵니다.
+    loadDemo(state.seedId, { home });
     return;
   }
-  loadSeed(state.seedId);
-}
-
-/** 공유 링크 복사 */
-/**
- * 나무를 앱 스튜디오의 청사진으로 보냅니다.
- *
- * 앱이 설치된 기기에서는 siltime:// 링크가 앱을 엽니다. 데스크톱처럼 앱이 없는
- * 환경에서는 열리는 곳이 없으므로, 링크를 클립보드에 먼저 복사해 두고
- * 휴대폰에서 열 수 있게 안내합니다. 커스텀 스킴은 성공 여부를 알 수 없어서
- * 안내 문구는 두 경우를 함께 말합니다.
- *
- * @param {{name?: string, dots: Array}} tree
- * @param {(message: string) => void} report 결과 문구를 보여 줄 곳
- */
-async function importTreeToApp(tree, report) {
-  const link = buildImportLink(tree);
-  if (!link) {
-    report("가져올 나무 점이 없어요");
-    return;
-  }
-
-  let copied = false;
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(link.url);
-      copied = true;
-    }
-  } catch {
-    copied = false;
-  }
-
-  report(
-    copied
-      ? `앱을 여는 중 · ${link.dotCount}점 · 열리지 않으면 복사된 링크를 휴대폰에서 열어 주세요`
-      : `앱을 여는 중 · ${link.dotCount}점`,
-  );
-  window.location.href = link.url;
-}
-
-/* ─────────────────────────── 도트 그리기 에디터 ─────────────────────────── */
-
-/** 에디터 인스턴스. 처음 열릴 때 한 번만 생성합니다. */
-let dotEditor = null;
-
-/** 팔레트 버튼을 그리고 색 선택을 연결합니다. */
-function buildEditorPalette() {
-  if (!dom.editorPalette) return;
-
-  /** 한 색을 고른 상태로 표시 — 다른 스와치의 활성 표시는 해제. */
-  const selectSwatch = (swatch, hex) => {
-    dotEditor?.setColor(hex);
-    dom.editorPalette
-      .querySelectorAll(".editor__swatch")
-      .forEach((el) => el.classList.toggle("is-active", el === swatch));
-  };
-
-  /** 색 하나를 나타내는 스와치 버튼을 만듭니다. */
-  const makeSwatch = (hex, label, active) => {
-    const swatch = document.createElement("button");
-    swatch.type = "button";
-    swatch.className = "editor__swatch" + (active ? " is-active" : "");
-    swatch.style.backgroundColor = hex;
-    swatch.dataset.hex = hex;
-    swatch.title = label;
-    swatch.setAttribute("aria-label", label);
-    swatch.addEventListener("click", () => selectSwatch(swatch, hex));
-    return swatch;
-  };
-
-  const fragment = document.createDocumentFragment();
-  EDITOR_PALETTE.forEach((entry, index) => {
-    fragment.append(makeSwatch(entry.hex, entry.label, index === 0));
-  });
-
-  // ── 커스텀 색 추가: 네이티브 색 선택기 ──────────────────────────────
-  // 라벨을 스와치처럼 보이게 하고 그 안에 숨긴 color input 을 둡니다.
-  // 색을 고르면 그 색의 스와치를 팔레트에 더하고 바로 선택합니다.
-  const picker = document.createElement("label");
-  picker.className = "editor__swatch editor__swatch--add";
-  picker.title = "색 추가";
-  picker.setAttribute("aria-label", "색 추가");
-
-  const input = document.createElement("input");
-  input.type = "color";
-  input.value = "#00754A";
-  input.className = "editor__color-input";
-  // `input` 은 선택기를 끄는 동안 계속 발생해 스와치가 수십 개 생기므로,
-  // 선택이 확정될 때 오는 `change` 로 받습니다.
-  input.addEventListener("change", () => {
-    const hex = input.value.toUpperCase();
-    // 이미 있는 색이면 그 스와치를 선택만, 없으면 새로 추가.
-    const existing = dom.editorPalette.querySelector(
-      `.editor__swatch[data-hex="${hex}"]`,
-    );
-    if (existing) {
-      selectSwatch(existing, hex);
-      return;
-    }
-    const swatch = makeSwatch(hex, hex, true);
-    // 추가 버튼 앞에 끼워 넣어, 추가 버튼은 항상 맨 뒤에 둡니다.
-    dom.editorPalette.insertBefore(swatch, picker);
-    selectSwatch(swatch, hex);
-  });
-
-  picker.append(input);
-  fragment.append(picker);
-
-  dom.editorPalette.replaceChildren(fragment);
-}
-
-/** 에디터 상태 요약을 받아 버튼/경고 문구를 갱신합니다. */
-function onEditorChange(summary) {
-  if (dom.editorCount) dom.editorCount.textContent = String(summary.total);
-
-  const canImport = summary.canImport;
-  if (dom.editorImport) dom.editorImport.disabled = !canImport;
-  if (dom.editorCopy) dom.editorCopy.disabled = !canImport;
-  refreshEditorCode();
-
-  if (!dom.editorWarn) return;
-  let message = "";
-  if (summary.total === 0) {
-    message = "";
-  } else if (!summary.hasGround) {
-    message = "맨 아랫줄(지면)에 점을 하나 이상 찍어야 씨앗이 생겨요.";
-  } else if (summary.strayCount > 0) {
-    message = `씨앗과 이어지지 않은 점 ${summary.strayCount}개는 앱에서 빠져요. 선으로 이어 보세요.`;
-  }
-  dom.editorWarn.textContent = message;
-  dom.editorWarn.hidden = message.length === 0;
-}
-
-/** 에디터를 엽니다. 처음 열 때 인스턴스를 만들고, 매번 크기를 다시 잽니다. */
-function openEditor() {
-  if (!dom.editorOverlay) return;
-  dom.editorOverlay.hidden = false;
-
-  if (!dotEditor) {
-    buildEditorPalette();
-    dotEditor = new DotEditor({
-      canvas: dom.editorCanvas,
-      frame: dom.editorFrame,
-      readout: dom.editorReadout,
-      countLabel: dom.editorCount,
-      onChange: onEditorChange,
-    });
-  }
-
-  // 숨겨져 있던 동안에는 폭이 0 이라, 보이게 한 다음 측정해야 합니다.
-  requestAnimationFrame(() => {
-    dotEditor.resize();
-    onEditorChange(dotEditor.analyze());
-  });
-}
-
-/** 에디터를 닫습니다. 그린 내용은 다음에 열 때까지 유지됩니다. */
-function closeEditor() {
-  if (dom.editorOverlay) dom.editorOverlay.hidden = true;
-}
-
-/** 에디터의 현재 그림을 이름과 함께 묶습니다. */
-function currentEditorTree() {
-  return {
-    name: dom.editorName?.value ?? "",
-    dots: dotEditor ? dotEditor.toDots() : [],
-  };
-}
-
-/** 코드 상자를 현재 그림에 맞게 다시 채웁니다. 점이 없으면 비웁니다. */
-function refreshEditorCode() {
-  if (!dom.editorCode) return;
-  const result = buildShareCode(currentEditorTree());
-  dom.editorCode.value = result ? result.code : "";
-}
-
-/**
- * 코드를 클립보드에 복사합니다.
- * 클립보드 접근이 막힌 환경에서는 코드 상자를 선택해 두어 직접 복사할 수 있게 합니다.
- */
-async function copyEditorCode() {
-  const result = buildShareCode(currentEditorTree());
-  const button = dom.editorCopy;
-  if (!result || !button) return;
-
-  let label = "복사됨";
-  try {
-    if (!navigator.clipboard?.writeText) throw new Error("clipboard unavailable");
-    await navigator.clipboard.writeText(result.code);
-  } catch {
-    dom.editorCode?.focus();
-    dom.editorCode?.select();
-    label = "직접 복사해 주세요";
-  }
-
-  button.textContent = label;
-  setTimeout(() => {
-    button.textContent = "코드 복사";
-  }, 1800);
-}
-
-/** 앱이 같은 기기에 있을 때 링크로 바로 엽니다. */
-function openEditorInApp() {
-  if (!dotEditor) return;
-  importTreeToApp(currentEditorTree(), (message) => {
-    if (dom.editorWarn) {
-      dom.editorWarn.textContent = message;
-      dom.editorWarn.hidden = false;
-    }
-  });
+  loadSeed(state.seedId, { home });
 }
 
 async function copyShareLink() {
@@ -1318,7 +1470,7 @@ async function copyShareLink() {
     dom.copyLinkButton.textContent = "복사됨";
   } catch {
     dom.copyLinkButton.textContent = "복사 실패";
-    dom.hint.textContent = `링크를 직접 복사하세요: ${url.toString()}`;
+    dom.hint.textContent = `링크를 직접 복사해 주세요: ${url.toString()}`;
   } finally {
     setTimeout(() => {
       dom.copyLinkButton.textContent = "링크 복사";
@@ -1348,8 +1500,40 @@ function readLastSeed() {
 
 dom.form.addEventListener("submit", (event) => {
   event.preventDefault();
-  loadSeed(dom.seedInput.value);
+  searchAndOpen(dom.seedInput.value);
 });
+
+/**
+ * 친구 코드면 그 서재, 이름이면 모두의 서재 목록에서 찾습니다. 한 명이면 바로 열고,
+ * 여럿이면 첫 화면 검색창 아래에 고르는 목록, 아무도 없으면 첫 화면에 알립니다.
+ */
+async function searchAndOpen(value) {
+  dom.landingPicks.hidden = true;
+  const code = findUsers([], value);
+  if (code.kind === "code") return loadSeed(code.seedId);
+  if (!state.hall.loadedAt) await loadLandingHall();
+  const found = findUsers(hallView().users, value);
+  if (found.kind === "names" && found.users.length === 1) return openHallUser(found.users[0]);
+  if (!document.body.classList.contains("is-landing")) showLanding();
+  if (dom.landingInput) dom.landingInput.value = value;
+  if (found.kind === "none") return showLandingError(String(value ?? "").trim() ? "찾는 사람이 없어요" : "친구 코드나 이름을 넣어 주세요");
+  dom.landingError.hidden = true;
+  dom.landingPicks.replaceChildren(...found.users.map((user) => {
+    const li = document.createElement("li");
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "search-picks__item";
+    const name = document.createElement("b");
+    name.textContent = user.nickname;
+    const meta = document.createElement("span");
+    meta.textContent = `${user.isSample ? "샘플 · " : ""}${user.seedId} · 누적 ${formatHours(Number(user.totalFocusSeconds) || 0)}`;
+    b.append(name, meta);
+    b.addEventListener("click", () => { dom.landingPicks.hidden = true; openHallUser(user); });
+    li.append(b);
+    return li;
+  }));
+  dom.landingPicks.hidden = false;
+}
 
 dom.seedInput.addEventListener("input", () => {
   dom.seedClear.hidden = dom.seedInput.value.length === 0;
@@ -1393,7 +1577,7 @@ dom.copyLinkButton.addEventListener("click", () => copyShareLink());
 
 /* ─────────────────────────── 내보내기 메뉴 ─────────────────────────── */
 
-/** 내보내기는 지금 조회한 트리가 있을 때만 켜집니다. */
+/** 내보내기는 지금 연 서재가 있을 때만 켜집니다. */
 function syncExportButtons() {
   const enabled = Boolean(state.tree);
   dom.exportMenuButton.disabled = !enabled || state.exporting;
@@ -1431,7 +1615,7 @@ async function runExport(kind) {
 
   if (kind === "pdf") {
     // 인쇄 창이 열리면 대상을 "PDF로 저장"으로 고르면 됩니다.
-    dom.hint.textContent = "인쇄 창에서 대상을 'PDF로 저장'으로 선택하세요.";
+    dom.hint.textContent = "인쇄 창에서 대상을 'PDF로 저장'으로 골라 주세요.";
     exportReportPdf(tree);
     return;
   }
@@ -1443,16 +1627,16 @@ async function runExport(kind) {
   try {
     if (kind === "image") {
       const result = await exportReportImage(tree);
-      dom.hint.textContent = `리포트 이미지를 저장했습니다 (${result.fileName})`;
+      dom.hint.textContent = `리포트 이미지를 저장했어요 (${result.fileName})`;
     } else if (kind === "xlsx") {
       const result = exportWorkbook(tree);
-      dom.hint.textContent = `엑셀 파일을 저장했습니다 (${result.fileName} · 시트 ${result.sheets}개)`;
+      dom.hint.textContent = `엑셀 파일을 저장했어요 (${result.fileName} · 시트 ${result.sheets}개)`;
     } else if (kind === "csv") {
       const result = exportRecordsCsv(tree);
-      dom.hint.textContent = `CSV 파일을 저장했습니다 (${result.fileName} · ${formatCount(result.rows, "건")})`;
+      dom.hint.textContent = `CSV 파일을 저장했어요 (${result.fileName} · ${formatCount(result.rows, "건")})`;
     }
-  } catch (error) {
-    dom.hint.textContent = `저장에 실패했습니다: ${error?.message ?? "알 수 없는 오류"}`;
+  } catch {
+    dom.hint.textContent = "파일을 만들지 못했어요. 잠시 뒤에 다시 해 주세요.";
   } finally {
     state.exporting = false;
     dom.exportMenuLabel.textContent = label;
@@ -1518,38 +1702,7 @@ dom.exportMenu.addEventListener("keydown", (event) => {
   }
 });
 
-dom.importButton?.addEventListener("click", () => {
-  if (!state.tree) return;
-  importTreeToApp(
-    { name: state.tree.ownerNickname || state.seedId, dots: state.tree.dots },
-    (message) => {
-      dom.hint.textContent = message;
-    },
-  );
-});
 dom.refreshButton.addEventListener("click", () => refresh());
-dom.themeToggle.addEventListener("click", () => toggleTheme());
-
-// 도트 그리기 에디터
-dom.drawButton?.addEventListener("click", () => openEditor());
-dom.landingDraw?.addEventListener("click", () => openEditor());
-dom.editorClose?.addEventListener("click", () => closeEditor());
-dom.editorClear?.addEventListener("click", () => dotEditor?.clear());
-dom.editorImport?.addEventListener("click", () => openEditorInApp());
-dom.editorCopy?.addEventListener("click", () => copyEditorCode());
-// 이름을 고치면 코드에도 바로 반영합니다.
-dom.editorName?.addEventListener("input", () => refreshEditorCode());
-
-// 배경(오버레이) 클릭 또는 ESC 로 닫기
-dom.editorOverlay?.addEventListener("click", (event) => {
-  if (event.target === dom.editorOverlay) closeEditor();
-});
-document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && dom.editorOverlay && !dom.editorOverlay.hidden) {
-    closeEditor();
-  }
-});
-
 // 랜딩의 큰 검색창 → 메인 검색으로 넘깁니다. 입력값을 헤더 검색창에도 반영해
 // 리포트 진입 후 상단 검색창이 비어 보이지 않게 합니다.
 dom.landingForm?.addEventListener("submit", (event) => {
@@ -1557,32 +1710,25 @@ dom.landingForm?.addEventListener("submit", (event) => {
   const value = dom.landingInput?.value ?? "";
   dom.seedInput.value = value;
   dom.seedClear.hidden = value.length === 0;
-  loadSeed(value);
+  searchAndOpen(value);
 });
 
-dom.landingTheme?.addEventListener("click", () => toggleTheme());
-
-// 둘러보기 — Seed ID 없이 바로 샘플 전적으로 진입합니다.
+// 둘러보기 — Seed ID 없이 바로 대표 샘플 서재로 들어갑니다.
 dom.landingDemo?.addEventListener("click", () => loadDemo());
 
-// 샘플 숲 미리보기 ↔ 실제 숲
-dom.forestSampleToggle?.addEventListener("click", () => {
-  state.forest.sample = !state.forest.sample;
-  renderForest();
+// 샘플 서고 미리보기 ↔ 실제 서고
+dom.hallSampleToggle.addEventListener("click", () => {
+  state.hall.sample = !state.hall.sample;
+  renderHallView();
 });
+window.addEventListener("scroll", () => { dom.tip.hidden = true; }, { passive: true });
 
-// 로고 클릭 시 첫 화면(랜딩)으로 돌아갑니다. (헤더/랜딩 양쪽 로고)
+// 로고 클릭 시 첫 화면(검색·순위)으로 돌아갑니다.
 document.addEventListener("click", (event) => {
   const brand = event.target.closest?.(".brand, .landing__brand");
   if (!brand) return;
   event.preventDefault();
   showLanding();
-});
-
-// 사용자가 직접 고른 적이 없을 때만 시스템 설정 변경을 따라갑니다.
-darkMediaQuery.addEventListener("change", (event) => {
-  if (readStoredTheme()) return;
-  applyTheme(event.matches ? THEME.DARK : THEME.LIGHT);
 });
 
 dom.demoToggle.addEventListener("click", () => {
@@ -1591,6 +1737,7 @@ dom.demoToggle.addEventListener("click", () => {
     loadDemo();
     return;
   }
+  if (devOn()) return exitDev(); // 개발자 모드에서 샘플을 끄면 개발자 모드도 끕니다
   dom.demoToggle.setAttribute("aria-checked", "false");
   state.demoMode = false;
   const seedId = normalizeSeedId(dom.seedInput.value);
@@ -1602,26 +1749,12 @@ dom.demoToggle.addEventListener("click", () => {
   }
 });
 
-// 폰트 로딩 후 레이아웃 확정 시 캔버스 재측정
-if (document.fonts?.ready) {
-  document.fonts.ready.then(() => canvasRenderer.resize());
-}
-
 // "n분 전 갱신" 표시를 주기적으로 최신화
 setInterval(updateLastUpdatedLabel, 30_000);
 
 /* ─────────────────────────── Boot ─────────────────────────── */
 
 function boot() {
-  applyTheme(resolveInitialTheme());
-
-  // 격자 크기는 config 에서 받아 씁니다. 마크업에 숫자를 박아 두면
-  // COLS/ROWS 를 바꿀 때 캡션만 옛 값으로 남습니다
-  // (24x32 → 48x64 전환에서 실제로 발생했던 버그).
-  if (dom.canvasGridLabel) {
-    dom.canvasGridLabel.textContent = `${COLS} × ${ROWS}`;
-  }
-
   buildNav();
   setActiveTab(DEFAULT_TAB_ID);
   renderHistory();
@@ -1629,10 +1762,8 @@ function boot() {
   const params = new URLSearchParams(window.location.search);
   const seedFromUrl = normalizeSeedId(params.get("seed") ?? params.get("seedId") ?? "");
 
-  // 공유 링크(?seed=...)로 들어온 경우에만 곧장 조회해 리포트로 진입합니다.
-  // 그 외에는 OP.GG 처럼 빈 랜딩(큰 검색창)에서 시작합니다. 지난 조회 기록은
-  // 라이브러리에 남아 있으니 한 번 더 눌러 들어가면 됩니다.
-  if (seedFromUrl) {
+  // 첫 화면은 여기서 한 번 고릅니다: 친구 링크(?seed=...)면 그 서재, 아니면 늘 첫 화면(검색·순위). 내 책은 [내 책 열기]로.
+  if (firstScreen({ seedParam: seedFromUrl || null }) === "library") {
     dom.seedInput.value = seedFromUrl;
     dom.seedClear.hidden = false;
     loadSeed(seedFromUrl);

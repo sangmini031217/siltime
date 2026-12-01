@@ -13,10 +13,22 @@ body {
 /* ── 랜딩/리포트 전환 ──────────────────────────────────────────────────────
    첫 진입은 랜딩(큰 중앙 검색)만 보이고, 검색하면 리포트 셸이 나타납니다.
    OP.GG 처럼 "검색이 먼저, 전적은 그다음". */
-body.is-landing .site-header,
 body.is-landing .profile-strip,
-body.is-landing .report {
+body.is-landing .report,
+body.is-studio .landing,
+body.is-studio .profile-strip,
+body.is-studio .report {
   display: none;
+}
+
+/* 열린 서재가 없는 랭킹: 빈 서재 요약 대신 순위만 */
+body:not(.has-tree) .profile-strip,
+body:not(.has-tree) .report__aside,
+body:not(.has-tree) .tabstrip {
+  display: none;
+}
+body:not(.has-tree) .report {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .landing {
@@ -70,11 +82,6 @@ body.is-landing .landing {
   gap: var(--sp-16);
 }
 
-.landing__brand .brand__mark {
-  width: 48px;
-  height: 48px;
-}
-
 .landing__wordmark {
   font-family: var(--font-title);
   font-size: var(--fs-hero);
@@ -94,28 +101,6 @@ body.is-landing .landing {
   min-width: 0;
   max-width: 100%;
   margin-top: var(--sp-8);
-}
-
-.landing__theme {
-  display: grid;
-  place-items: center;
-  width: 40px;
-  height: 40px;
-  border-radius: var(--r-circle);
-  color: var(--text-secondary);
-  background-color: var(--surface-interactive);
-  transition: color var(--dur-fast) var(--ease-out),
-    background-color var(--dur-fast) var(--ease-out);
-}
-
-.landing__theme:hover {
-  color: var(--green-text);
-  background-color: var(--surface-hover);
-}
-
-.landing__theme svg {
-  width: 20px;
-  height: 20px;
 }
 
 /* ── 랜딩 보조 콘텐츠 (둘러보기 / 통계 / 최근 / 인기 분재) ───────────────── */
@@ -204,6 +189,7 @@ body.is-landing .landing {
 
 .site-header__inner {
   display: flex;
+  flex-wrap: wrap; /* 쓰기 화면의 타이머 칩까지 들어가지 않는 폭이면 줄을 바꿉니다 */
   align-items: center;
   gap: var(--sp-24);
   width: 100%;
@@ -216,7 +202,36 @@ body.is-landing .landing {
 .site-header__search {
   flex: 1 1 auto;
   min-width: 0;
-  max-width: 520px;
+  max-width: 320px;
+}
+
+/* ── 위 막대 화면 이동: 내 서재 · 모두의 서재 · 랭킹 ── */
+.topnav {
+  display: flex;
+  flex: none;
+  gap: var(--sp-4);
+}
+
+.topnav__item {
+  padding: var(--sp-8) var(--sp-12);
+  font-family: var(--font-title);
+  font-size: var(--fs-14);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.topnav__item:hover {
+  color: var(--text-base);
+}
+
+.topnav__item[aria-current="page"] {
+  color: var(--lamp-text);
+  box-shadow: inset 0 -4px 0 var(--lamp);
+}
+
+.topnav__item:focus-visible {
+  outline: 2px solid var(--lamp);
+  outline-offset: -2px;
 }
 
 .site-header__actions {
@@ -260,17 +275,6 @@ body.is-landing .landing {
   max-width: var(--content-max);
   margin: 0 auto;
   padding: var(--sp-24) var(--gutter) var(--sp-16);
-}
-
-.profile-strip__avatar {
-  display: grid;
-  place-items: center;
-  width: 56px;
-  height: 56px;
-  flex: none;
-  border-radius: var(--r-12);
-  background: linear-gradient(135deg, var(--surface-card), var(--surface-interactive));
-  box-shadow: inset 0 0 0 1px var(--art-inset);
 }
 
 .profile-strip__seed {
@@ -462,8 +466,18 @@ body.is-landing .landing {
 
   .site-header__search {
     order: 3;
-    flex: 1 1 100%;
+    flex: 1 1 200px;
     max-width: none;
+  }
+
+  /* 한 줄: 로고 + 화면 이동, 다음 줄: 친구 코드 검색 + 샘플·배지 */
+  .topnav {
+    flex: 1 1 auto;
+    justify-content: flex-end;
+  }
+
+  .site-header__actions {
+    order: 4;
   }
 
   .profile-strip__inner {
